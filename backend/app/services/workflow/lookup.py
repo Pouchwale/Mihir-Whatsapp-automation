@@ -5,13 +5,17 @@ Exactly the rules the order-status bot uses, because it is the same data: a numb
 the customer list has nothing to check, orders are matched on the byte-exact company name from the
 customer Excel, and only the real status is ever handed back - never the internal connection status,
 and never another company's order, whatever was typed.
+
+One rule is stricter here than in the built-in bot: when the SAP export lists an SO on each row, a
+workflow offers and answers ONLY the orders both data sets agree on (`listed_only=True`).
 """
 from __future__ import annotations
 
 from ..intent import regex_parse
 from ..menus import so_sort_key
 from ..verify import customer_orders, filter_fg, find_customer, lookup_orders
-from .schema import DATA_FIELDS, DATA_OPS, DATA_SOURCES, LOOKUP_SOURCES
+from ...columns import read_extra
+from .schema import DATA_FIELDS, DATA_OPS, DATA_SOURCES, LOOKUP_SOURCES, data_fields
 
 
 async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None:
@@ -30,14 +34,15 @@ async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None
 
     if source in ("so", "po"):
         code = (parsed.so_no if source == "so" else parsed.po_no) or bare or said
-        found = await lookup_orders(db, customer, **({"so_no": code} if source == "so" else {"po_no": code}))
+        found = await lookup_orders(db, customer, listed_only=True,
+                                    **({"so_no": code} if source == "so" else {"po_no": code}))
         if found.kind != "ok" or not found.rows:
             return None
         return _describe(found.rows, found.so_no if source == "so" else (found.rows[0].po_no or code))
 
     if source == "fg":
         code = parsed.fg_code or bare or said
-        rows = filter_fg(await customer_orders(db, customer), code)
+        rows = filter_fg(await customer_orders(db, customer, listed_only=True), code)
         return _describe(rows, rows[0].fg_item_code or code) if rows else None
 
     # customer_code: the code on file for THIS number, so it proves who is writing
@@ -74,7 +79,8 @@ async def find_rows(db, phone: str, spec: dict) -> list[dict[str, str]] | None:
     if customer is None:
         return None
     if source == "customer":
-        rows = [{"customer_code": customer.customer_code or "", "customer_name": customer.customer_name or ""}]
+        rows = [{"customer_code": customer.customer_code or "", "customer_name": customer.customer_name or "",
+                 **read_extra(customer.extra, data_fields("customer")[len(DATA_FIELDS["customer"]):])}]
     else:
         rows = _group(await _matching(db, customer, spec), str(spec.get("group") or "so"))
     kept = [r for r in rows if _passes(r, spec.get("filter") or [])]
@@ -86,17 +92,18 @@ async def _matching(db, customer, spec: dict) -> list:
     find = str(spec.get("find") or "all")
     said = str(spec.get("match") or "").strip()
     if find == "all":
-        return await customer_orders(db, customer)
+        return await customer_orders(db, customer, listed_only=True)
     if not said:
         return []
     parsed = regex_parse(said, use_labels=False)
     bare = parsed.bare_codes[0] if parsed.bare_codes else ""
     if find in ("so", "po"):
         code = (parsed.so_no if find == "so" else parsed.po_no) or bare or said
-        found = await lookup_orders(db, customer, **({"so_no": code} if find == "so" else {"po_no": code}))
+        found = await lookup_orders(db, customer, listed_only=True,
+                                    **({"so_no": code} if find == "so" else {"po_no": code}))
         return found.rows if found.kind == "ok" else []
     if find == "fg":
-        return filter_fg(await customer_orders(db, customer), parsed.fg_code or bare or said)
+        return filter_fg(await customer_orders(db, customer, listed_only=True), parsed.fg_code or bare or said)
     return []
 
 
@@ -104,8 +111,12 @@ def _project(row) -> dict[str, str]:
     """One order row, cut down to what a customer may see.
 
     connection_status is not here and must never be added: it is the internal status, and this is the
-    only door between the order table and a workflow."""
-    return {f: str(getattr(row, f, "") or "") for f in DATA_FIELDS["orders"]}
+    only door between the order table and a workflow. The owner's added columns come from `extra`,
+    and only the ones still configured."""
+    own = DATA_FIELDS["orders"]
+    out = {f: str(getattr(row, f, "") or "") for f in own}
+    added = data_fields("orders")[len(own):]
+    return {**out, **read_extra(getattr(row, "extra", None), added)} if added else out
 
 
 def _group(rows: list, how: str) -> list[dict[str, str]]:

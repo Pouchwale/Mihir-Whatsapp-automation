@@ -8,43 +8,135 @@ type Tab = "history" | "orders" | "customers";
 const COLUMN_LABELS: Record<string, string> = {
   so_no: "Order number (SO)", po_no: "Customer PO number", fg_item_code: "Item code (FG)",
   fg_description: "Item description (shown to the customer)",
-  customer_name: "Customer name", connection_status: "Connection status (internal)", real_status: "Real status (sent to customer)",
+  customer_name: "Customer name", customer_code: "Customer code",
+  connection_status: "Connection status (internal)", real_status: "Real status (sent to customer)",
 };
 
-const CUSTOMER_COLUMNS = ["customers_col_contact", "customers_col_name", "customers_col_code"];
-const CUSTOMER_REQUIRED = ["customers_col_contact", "customers_col_name"];
-const CUSTOMER_LABELS: Record<string, string> = {
-  customers_col_contact: "WhatsApp number",
-  customers_col_name: "Customer name (must match the PPC table exactly)",
-  customers_col_code: "Customer code",
-};
-
-/** The columns to show now: the required ones, whatever is mapped, and anything just added by hand.
- *  A column nobody uses is noise on this page, so an unmapped optional one is offered rather than
- *  listed. */
-function shownColumns(all: string[], required: string[], mapped: (k: string) => boolean, added: string[]) {
-  return all.filter((k) => required.includes(k) || mapped(k) || added.includes(k));
+/** One of the bot's own columns on the Match the columns list. */
+interface StdColumn {
+  key: string;
+  label: string;
+  /** cannot be removed (only the WhatsApp number) */
+  locked?: boolean;
+  /** said while it is not matched: what the bot can no longer do without it */
+  withoutIt?: string;
 }
 
-function AddColumn({ options, labels, onAdd }: {
-  options: string[]; labels: Record<string, string>; onAdd: (k: string) => void;
+/** A column the owner added: `key` is what a workflow reads, and is kept when the label changes. */
+export interface CustomColumn { key: string; label: string; header: string }
+
+/** Match the columns, the same on both tabs: the bot's own columns (every one removable except the
+ *  WhatsApp number), then the owner's own. A removed column is offered again under "Add a column",
+ *  and while one the bot relies on is missing, the page says what that costs. */
+function ColumnMatcher({ standard, get, set, custom, setCustom, headers, errors, customError }: {
+  standard: StdColumn[];
+  get: (key: string) => string;
+  set: (key: string, header: string) => void;
+  custom: CustomColumn[];
+  setCustom: (next: CustomColumn[]) => void;
+  headers: string[];
+  errors?: Record<string, string | undefined>;
+  customError?: string;
 }) {
-  if (options.length === 0) return null;
+  // Rows the owner has just put back but not matched yet: without this they would vanish again
+  // the moment they were added, since an unmatched column is otherwise not listed.
+  const [opened, setOpened] = useState<string[]>([]);
+  const shown = standard.filter((c) => c.locked || get(c.key).trim() || opened.includes(c.key));
+  const offered = standard.filter((c) => !shown.includes(c));
+  const missing = standard.filter((c) => c.withoutIt && !get(c.key).trim());
+  const setOne = (i: number, patch: Partial<CustomColumn>) =>
+    setCustom(custom.map((c, n) => (n === i ? { ...c, ...patch } : c)));
+
   return (
-    <select className="input text-sm w-full mt-2" value="" aria-label="Add a column"
-      onChange={(e) => e.target.value && onAdd(e.target.value)}>
-      <option value="">+ Add a column…</option>
-      {options.map((k) => <option key={k} value={k}>{labels[k] || k}</option>)}
-    </select>
+    <div className="space-y-2">
+      {shown.map((c) => (
+        <div key={c.key} data-column={c.key} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-start">
+          <div className="text-sm pt-2">{c.label}{c.locked && <span className="text-rose-600"> *</span>}</div>
+          <div>
+            <ColumnPicker value={get(c.key)} headers={headers} onChange={(v) => set(c.key, v)}
+              required={c.locked} error={errors?.[c.key]} />
+          </div>
+          {c.locked ? <span className="w-8" /> : (
+            <button type="button" className="btn-ghost !h-8 !w-8 !px-0 text-rose-600 mt-0.5" title={`Remove ${c.label}`}
+              aria-label={`Remove ${c.label}`}
+              onClick={() => { set(c.key, ""); setOpened((o) => o.filter((x) => x !== c.key)); }}>✕</button>
+          )}
+        </div>
+      ))}
+
+      {custom.length > 0 && (
+        <div className="pt-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">Your own columns</div>
+      )}
+      {custom.map((c, i) => (
+        <div key={i} data-column={`own-${i + 1}`} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-start">
+          <div>
+            <input className={`input w-full text-sm ${!c.label.trim() ? "border-rose-400" : ""}`} value={c.label}
+              placeholder="Name it, e.g. Delivery date" aria-label={`Name of your column ${i + 1}`}
+              onChange={(e) => setOne(i, { label: e.target.value })} />
+            {c.key && <div className="text-[10px] text-slate-400 mt-0.5">in a workflow: <span className="font-mono">{`{${c.key}}`}</span></div>}
+          </div>
+          <div>
+            <ColumnPicker value={c.header} headers={headers} onChange={(v) => setOne(i, { header: v })} required />
+          </div>
+          <button type="button" className="btn-ghost !h-8 !w-8 !px-0 text-rose-600 mt-0.5"
+            title={`Remove ${c.label || "this column"}`} aria-label={`Remove ${c.label || `your column ${i + 1}`}`}
+            onClick={() => setCustom(custom.filter((_, n) => n !== i))}>✕</button>
+        </div>
+      ))}
+      {customError && <div className="text-xs text-rose-600">{customError}</div>}
+
+      <select className="input text-sm w-full" value="" aria-label="Add a column"
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "__own__") setCustom([...custom, { key: "", label: "", header: "" }]);
+          else if (v) setOpened((o) => [...o, v]);
+        }}>
+        <option value="">+ Add a column…</option>
+        {offered.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+        <option value="__own__">Your own column (any other column in your table)…</option>
+      </select>
+
+      {missing.length > 0 && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+          {missing.map((c) => <div key={c.key}>Without <b>{c.label}</b>: {c.withoutIt}</div>)}
+        </div>
+      )}
+    </div>
   );
 }
+
+/** How an order is known to be a customer's. Shown on both tabs, because both data sets need the
+ *  column it names. */
+function MatchBy({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="rounded-md border border-slate-200 bg-slate-50 p-2 space-y-1">
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">Match orders to customers by</span>
+        <select className="input text-sm" value={value} onChange={(e) => onChange(e.target.value)}
+          aria-label="Match orders to customers by">
+          <option value="name">Customer name (exactly the same on both)</option>
+          <option value="code">Customer code (the same code on both)</option>
+        </select>
+      </label>
+      <div className="text-[11px] text-slate-500">
+        This is what stops one customer seeing another&apos;s orders, so the column it names has to be matched on
+        both tabs - Order data (PPC) and Customer Excel (SAP). A blank name or code never matches anything.
+      </div>
+    </div>
+  );
+}
+
+const WITHOUT_SO = "the order-status bot cannot look an order up. Workflows can still use your other columns.";
+const WITHOUT_STATUS = "there is no status to tell a customer.";
+const withoutLink = (what: string, other: string) =>
+  `orders are matched to customers by ${what}, so no customer will see an order. Match it, or match orders by ${other}.`;
 
 export default function Imports() {
   const [tab, setTab] = useState<Tab>("history");
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-semibold">Data sources</h1>
+        <h1 className="page-title">Data sources</h1>
         <p className="text-sm text-slate-500">Where the bot gets its two data sets, and every import it has run. Changes here apply straight away — no restart.</p>
       </div>
       <div className="flex flex-wrap gap-1">
@@ -52,7 +144,7 @@ export default function Imports() {
           <button key={k} onClick={() => setTab(k)} className={`btn ${tab === k ? "bg-brand-600 text-white border-brand-600" : "bg-white border-slate-300"}`}>{label}</button>
         ))}
       </div>
-      {tab === "history" && <History />}
+      {tab === "history" && <><BackupCard /><History /></>}
       {tab === "orders" && <OrdersConnection />}
       {tab === "customers" && <CustomersConnection />}
     </div>
@@ -132,7 +224,7 @@ function OrdersConnection() {
   const headers = test?.headers ?? [];
   const map = f.obj<Record<string, string>>("orders_column_map", {});
   const setMap = (k: string, v: string) => f.set("orders_column_map", { ...map, [k]: v });
-  const [added, setAdded] = useState<string[]>([]);
+  const matchBy = f.str("orders_match_by", "name");
 
   const runTest = async () => {
     f.setBusy(true); f.setMsg(null);
@@ -238,10 +330,17 @@ function OrdersConnection() {
         ) : (
           <>
             <ResultBox ok={test.ok}>
-              {test.ok ? `Read ${test.total_raw} rows from the source, ${test.mapped} usable.` : test.error || "Could not read the data."}
+              {test.ok
+                ? `Read ${test.total_raw} rows from the source, ${test.mapped} usable${test.skipped ? `, ${test.skipped} skipped` : ""}.`
+                : test.error || "Could not read the data."}
               {test.source && <div className="text-xs opacity-80 mt-0.5 break-all">{test.source}</div>}
             </ResultBox>
             {test.warnings?.length > 0 && <div className="text-xs text-amber-700">{test.warnings.join(" · ")}</div>}
+            {test.backup?.on && (
+              <div className={`text-xs ${test.backup.writable ? "text-slate-500" : "text-rose-600"}`}>
+                {test.backup.writable ? `Backups go to ${test.backup.dir}` : `Backup folder: ${test.backup.error}`}
+              </div>
+            )}
             {headers.length > 0 && <div className="text-xs text-slate-500">Columns found: {headers.join(" | ")}</div>}
           </>
         )}
@@ -249,34 +348,53 @@ function OrdersConnection() {
         <div className="border-t border-slate-100 pt-3">
           <div className="font-medium text-sm mb-1">Match the columns</div>
           <p className="text-xs text-slate-500 mb-2">
-            Tell the bot which column in your table means what. The three marked * are required; add the others
-            when your table has them, and remove one the bot should ignore.
+            Tell the bot which column in your table means what. Every column is optional: remove what your table
+            does not have, add any other column you want a workflow to read, and change a match at any time.
           </p>
-          <div className="space-y-2">
-            {shownColumns(f.data.column_fields, f.data.required_columns, (k) => !!(map[k] ?? "").trim(), added).map((k) => {
-              const required = f.data!.required_columns.includes(k);
-              return (
-                <div key={k} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
-                  <div className="text-sm">{COLUMN_LABELS[k] || k}{required && <span className="text-rose-600"> *</span>}</div>
-                  <ColumnPicker value={map[k] || ""} headers={headers} onChange={(v) => setMap(k, v)} required={required} />
-                  {required ? <span className="w-8" /> : (
-                    <button className="btn-ghost !h-8 !w-8 !px-0 text-rose-600" title={`Remove ${COLUMN_LABELS[k] || k}`}
-                      aria-label={`Remove ${COLUMN_LABELS[k] || k}`}
-                      onClick={() => { setMap(k, ""); setAdded((a) => a.filter((x) => x !== k)); }}>✕</button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <AddColumn labels={COLUMN_LABELS} onAdd={(k) => setAdded((a) => [...a, k])}
-            options={f.data.column_fields.filter((k) => !f.data!.required_columns.includes(k)
-              && !(map[k] ?? "").trim() && !added.includes(k))} />
+          <div className="mb-2"><MatchBy value={matchBy} onChange={(v) => f.set("orders_match_by", v)} /></div>
+          <ColumnMatcher headers={headers} get={(k) => map[k] ?? ""} set={setMap}
+            custom={f.obj<CustomColumn[]>("orders_custom_columns", [])}
+            setCustom={(next) => f.set("orders_custom_columns", next)} customError={f.errors.orders_custom_columns}
+            standard={f.data.column_fields.map((k) => ({
+              key: k, label: COLUMN_LABELS[k] || k,
+              withoutIt: k === "so_no" ? WITHOUT_SO : k === "real_status" ? WITHOUT_STATUS
+                : k === "customer_name" && matchBy === "name" ? withoutLink("name", "customer code")
+                : k === "customer_code" && matchBy === "code" ? withoutLink("customer code", "name") : undefined,
+            }))} />
           {f.errors.orders_column_map && <div className="text-xs text-rose-600 mt-1">{f.errors.orders_column_map}</div>}
           <div className="text-xs text-slate-500 mt-2">
             The item description is what a customer reads next to an item code, so a workflow can show
             "FG-2001 — Spice pouch 200g". Connection status stays inside the system — it is never sent to a customer.
+            A column you add yourself can be shown to a customer by a workflow, so leave internal notes out.
           </div>
         </div>
+
+        {test?.skipped ? (
+          <div className="border-t border-slate-100 pt-3 overflow-auto">
+            <div className="font-medium text-sm mb-1 text-amber-700">
+              {test.skipped} row{test.skipped === 1 ? "" : "s"} would be skipped
+            </div>
+            <p className="text-xs text-slate-500 mb-2">
+              A row is left out when it is empty, or has no order number, or does not say which customer it belongs
+              to - the bot could never show it to anyone. Everything else is imported as normal.
+            </p>
+            {test.skipped_rows.length > 0 && (
+              <table className="w-full">
+                <thead><tr>{Object.keys(test.skipped_rows[0]).map((k) => <th key={k} className="th">{k === "row" ? "Row" : k === "reason" ? "Why" : k}</th>)}</tr></thead>
+                <tbody>{test.skipped_rows.map((r, i) => (
+                  <tr key={i}>{Object.entries(r).map(([k, v], j) => (
+                    <td key={j} className={`td text-xs ${k === "reason" ? "text-amber-700" : ""}`}>{String(v ?? "") || "—"}</td>
+                  ))}</tr>
+                ))}</tbody>
+              </table>
+            )}
+            {test.skipped > test.skipped_rows.length && (
+              <div className="text-xs text-slate-500 mt-1">
+                Showing the first {test.skipped_rows.length}. The import history keeps the same list for every run.
+              </div>
+            )}
+          </div>
+        ) : null}
 
         {test?.sample?.length ? (
           <div className="border-t border-slate-100 pt-3 overflow-auto">
@@ -303,7 +421,7 @@ function CustomersConnection() {
 
   const source = f.str("customers_source", "local");
   const headers = test?.headers ?? [];
-  const [added, setAdded] = useState<string[]>([]);
+  const matchBy = f.str("orders_match_by", "name");
   const cron = f.str("customer_sync_cron", "10 6 * * *");
   const daily = CRON_DAILY.exec(cron);
   const time = daily ? `${daily[2].padStart(2, "0")}:${daily[1].padStart(2, "0")}` : "";
@@ -327,8 +445,8 @@ function CustomersConnection() {
         <div className="font-medium">Where the SAP customer Excel is</div>
         <div className="grid sm:grid-cols-3 gap-2">
           <SourceCard active={source === "local"} title="Folder or network share" note="A path on this server, e.g. D:\SAP\customers.xlsx" onClick={() => f.set("customers_source", "local")} />
-          <SourceCard active={source === "dropbox"} title="Dropbox" note="Picked up from your Dropbox account" onClick={() => f.set("customers_source", "dropbox")} />
-          <SourceCard active={source === "url"} title="Download link" note="SharePoint, OneDrive or any HTTPS link" onClick={() => f.set("customers_source", "url")} />
+          <SourceCard active={source === "dropbox"} title="Dropbox app" note="A folder in your Dropbox account (needs app keys)" onClick={() => f.set("customers_source", "dropbox")} />
+          <SourceCard active={source === "url"} title="Share link" note="A Dropbox, Drive, OneDrive or SharePoint link — no keys needed" onClick={() => f.set("customers_source", "url")} />
         </div>
 
         {source === "local" && (
@@ -339,7 +457,12 @@ function CustomersConnection() {
 
         {source === "dropbox" && (
           <div className="space-y-3">
-            <div className="text-xs text-slate-500">Create a scoped app at dropbox.com/developers with the <span className="font-mono">files.content.read</span> permission, then paste its details here.</div>
+            <div className="text-xs text-slate-500">
+              Only needed to read a <b>folder path</b> inside your Dropbox account. If all you have is a shared link to
+              the file, use <b>Share link</b> instead — no keys at all. Otherwise create a scoped app at
+              dropbox.com/developers with the <span className="font-mono">files.content.read</span> permission and paste
+              its details here.
+            </div>
             <Row label="App key"><Text value={f.str("dropbox_app_key", "")} onChange={(v) => f.set("dropbox_app_key", v)} mono error={f.errors.dropbox_app_key} /></Row>
             <div className="grid sm:grid-cols-2 gap-3">
               <Row label="App secret"><Secret field={f.field("dropbox_app_secret")} value={f.vals.dropbox_app_secret as string | null} onChange={(v) => f.set("dropbox_app_secret", v)} /></Row>
@@ -351,9 +474,13 @@ function CustomersConnection() {
 
         {source === "url" && (
           <div className="space-y-3">
-            <Row label="Download link" hint="Must download the file directly. A SharePoint share link usually needs &download=1 at the end.">
-              <Text value={f.str("customers_url", "")} onChange={(v) => f.set("customers_url", v)} placeholder="https://company.sharepoint.com/.../customers.xlsx?download=1" error={f.errors.customers_url} />
+            <Row label="Share link" hint={<>Paste the link exactly as the Share button gives it — Dropbox, Google Drive, OneDrive, SharePoint or any direct HTTPS link. It is turned into a download link for you (Dropbox <span className="font-mono">dl=1</span>, Drive <span className="font-mono">export=download</span>). Read-only is enough; no app key, secret or token.</>}>
+              <Text value={f.str("customers_url", "")} onChange={(v) => f.set("customers_url", v)} placeholder="https://www.dropbox.com/scl/fi/…/customers.xlsx?rlkey=…&dl=0" error={f.errors.customers_url} />
             </Row>
+            <div className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] text-sky-900">
+              The link has to be one <b>anyone with the link can view</b>, and must point at the file itself, not at a
+              folder. A link that asks for a password or a login answers with a web page, and the Test button says so.
+            </div>
             <div className="grid sm:grid-cols-3 gap-3">
               <Row label="Key (optional)"><Secret field={f.field("customers_url_key")} value={f.vals.customers_url_key as string | null} onChange={(v) => f.set("customers_url_key", v)} /></Row>
               <Row label="Send it as"><Choice value={f.str("customers_url_key_in", "header")} choices={f.field("customers_url_key_in")?.choices ?? []} onChange={(v) => f.set("customers_url_key_in", v)}
@@ -399,9 +526,17 @@ function CustomersConnection() {
         ) : (
           <>
             <ResultBox ok={test.ok}>
-              {test.ok ? `${test.accepted} customers would be imported, ${test.rejected} rejected.` : test.error || "Could not read the file."}
+              {test.ok ? `${test.accepted} customers would be imported${test.rejected ? `, ${test.rejected} skipped` : ""}.` : test.error || "Could not read the file."}
               {test.source && <div className="text-xs opacity-80 mt-0.5 break-all">{test.source}</div>}
             </ResultBox>
+            {test.warnings && test.warnings.length > 0 && (
+              <div className="text-xs text-amber-700">{test.warnings.join(" · ")}</div>
+            )}
+            {test.backup?.on && (
+              <div className={`text-xs ${test.backup.writable ? "text-slate-500" : "text-rose-600"}`}>
+                {test.backup.writable ? `Backups go to ${test.backup.dir}` : `Backup folder: ${test.backup.error}`}
+              </div>
+            )}
             {headers.length > 0 && <div className="text-xs text-slate-500">Columns found: {headers.join(" | ")}</div>}
           </>
         )}
@@ -409,38 +544,34 @@ function CustomersConnection() {
         <div className="border-t border-slate-100 pt-3">
           <div className="font-medium text-sm mb-1">Match the columns</div>
           <p className="text-xs text-slate-500 mb-2">
-            The number and the name are required — without them there is nobody to answer, and no name to match
-            orders on. The customer code is optional: add it if your list has one, remove it if it does not.
+            The WhatsApp number is the one column the list cannot do without - it is how the bot knows who is
+            writing. Everything else is optional: remove what your export does not have, and add any other column
+            you want a workflow to read.
           </p>
-          <div className="space-y-2">
-            {shownColumns(CUSTOMER_COLUMNS, CUSTOMER_REQUIRED, (k) => !!f.str(k, "").trim(), added).map((k) => {
-              const required = CUSTOMER_REQUIRED.includes(k);
-              return (
-                <div key={k} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
-                  <div className="text-sm">{CUSTOMER_LABELS[k]}{required && <span className="text-rose-600"> *</span>}</div>
-                  <ColumnPicker value={f.str(k, "")} headers={headers} onChange={(v) => f.set(k, v)}
-                    required={required} error={f.errors[k]} />
-                  {required ? <span className="w-8" /> : (
-                    <button className="btn-ghost !h-8 !w-8 !px-0 text-rose-600" title={`Remove ${CUSTOMER_LABELS[k]}`}
-                      aria-label={`Remove ${CUSTOMER_LABELS[k]}`}
-                      onClick={() => { f.set(k, ""); setAdded((a) => a.filter((x) => x !== k)); }}>✕</button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <AddColumn labels={CUSTOMER_LABELS} onAdd={(k) => setAdded((a) => [...a, k])}
-            options={CUSTOMER_COLUMNS.filter((k) => !CUSTOMER_REQUIRED.includes(k) && !f.str(k, "").trim()
-              && !added.includes(k))} />
+          <div className="mb-2"><MatchBy value={matchBy} onChange={(v) => f.set("orders_match_by", v)} /></div>
+          <ColumnMatcher headers={headers} get={(k) => f.str(k, "")} set={(k, v) => f.set(k, v)}
+            errors={f.errors} custom={f.obj<CustomColumn[]>("customers_custom_columns", [])}
+            setCustom={(next) => f.set("customers_custom_columns", next)} customError={f.errors.customers_custom_columns}
+            standard={[
+              { key: "customers_col_contact", label: "WhatsApp number", locked: true },
+              { key: "customers_col_name", label: "Customer name (must match the PPC table exactly)",
+                withoutIt: matchBy === "name" ? withoutLink("name", "customer code") : "the bot greets customers without their name." },
+              { key: "customers_col_code", label: "Customer code",
+                withoutIt: matchBy === "code" ? withoutLink("customer code", "name") : undefined },
+              { key: "customers_col_so", label: "SO number (one row per order — used by workflows)" },
+            ]} />
         </div>
 
         {test?.sample?.length ? (
           <div className="border-t border-slate-100 pt-3 overflow-auto">
             <div className="font-medium text-sm mb-1">First customers, as the bot reads them</div>
             <table className="w-full">
-              <thead><tr><th className="th">WhatsApp number</th><th className="th">Code</th><th className="th">Name (exact)</th><th className="th">From the file</th></tr></thead>
+              <thead><tr><th className="th">WhatsApp number</th><th className="th">Code</th><th className="th">Name (exact)</th><th className="th">From the file</th>
+                {Object.keys(test.sample[0].extra ?? {}).map((k) => <th key={k} className="th">{k}</th>)}</tr></thead>
               <tbody>{test.sample.map((r, i) => (
-                <tr key={i}><td className="td font-mono text-xs">{r.phone}</td><td className="td text-xs">{r.code}</td><td className="td font-mono text-xs">"{r.name}"</td><td className="td font-mono text-xs">{r.raw_contact}</td></tr>
+                <tr key={i}><td className="td font-mono text-xs">{r.phone}</td><td className="td text-xs">{r.code || "—"}</td>
+                  <td className="td font-mono text-xs">{r.name ? `"${r.name}"` : "—"}</td><td className="td font-mono text-xs">{r.raw_contact}</td>
+                  {Object.values(r.extra ?? {}).map((v, j) => <td key={j} className="td text-xs">{v || "—"}</td>)}</tr>
               ))}</tbody>
             </table>
           </div>
@@ -448,7 +579,13 @@ function CustomersConnection() {
 
         {test?.rejected_rows?.length ? (
           <div className="border-t border-slate-100 pt-3 overflow-auto">
-            <div className="font-medium text-sm mb-1 text-amber-700">Rows that would be skipped</div>
+            <div className="font-medium text-sm mb-1 text-amber-700">
+              {test.rejected} row{test.rejected === 1 ? "" : "s"} would be skipped
+            </div>
+            <p className="text-xs text-slate-500 mb-2">
+              A customer is left out when the WhatsApp number cannot be read, when the same number appears twice, or
+              when the value their orders are matched on is blank. Everyone else is imported as normal.
+            </p>
             <table className="w-full">
               <thead><tr>{Object.keys(test.rejected_rows[0]).map((k) => <th key={k} className="th">{k}</th>)}</tr></thead>
               <tbody>{test.rejected_rows.map((r, i) => <tr key={i}>{Object.values(r).map((v, j) => <td key={j} className="td text-xs">{String(v ?? "")}</td>)}</tr>)}</tbody>
@@ -527,6 +664,82 @@ function History() {
             </tbody>
           </table>
         )}
+      </div>
+    </div>
+  );
+}
+
+
+/** A copy of every import, kept as a file. The bot's database only ever holds the newest import, so
+ *  this is what answers "what did PPC say last Tuesday?" - and, pointed at a synced folder such as
+ *  Google Drive, it carries the copy off the server by itself. */
+function BackupCard() {
+  const f = useConnForm();
+  if (f.error) return <ErrorBox msg={f.error} />;
+  if (!f.data) return null;
+  const info = f.data.backup;
+  const dir = f.str("backup_dir", "");
+  const files = info.files ?? [];
+
+  return (
+    <div className="card space-y-3">
+      <div>
+        <div className="font-medium">Backup of every import</div>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Each time the order table or the customer list is read, the data is also written to this folder exactly as
+          it arrived, named by date. The bot keeps only the newest import in its database - this folder is the history.
+          Leave it empty to switch backups off.
+        </p>
+      </div>
+
+      <Row label="Folder" hint={<>A local folder, a network share, or a synced folder like Google Drive or OneDrive — anything this machine can write to.</>}>
+        <Text value={dir} onChange={(v) => f.set("backup_dir", v)} mono
+          placeholder="G:\My Drive\Pouchwale\bot-backups" error={f.errors.backup_dir} />
+      </Row>
+      <Row label="Keep the newest" hint="Older files of each kind are deleted after every import. 0 keeps everything.">
+        <div className="flex items-center gap-2">
+          <Num value={f.num("backup_keep", 60)} onChange={(v) => f.set("backup_keep", v)} error={f.errors.backup_keep} />
+          <span className="text-sm text-slate-500">files of each kind</span>
+        </div>
+      </Row>
+
+      {dir.trim() ? (
+        <ResultBox ok={info.writable}>
+          {info.writable
+            ? `Writing backups to ${info.dir}`
+            : info.error || "That folder cannot be written to."}
+        </ResultBox>
+      ) : (
+        <div className="text-xs text-slate-500">Backups are off. Nothing is written anywhere.</div>
+      )}
+
+      <div className="flex flex-wrap gap-2 items-center border-t border-slate-100 pt-3">
+        <button className="btn-primary" disabled={f.busy || !f.dirty} onClick={() => f.save()}>Save</button>
+        <button className="btn-ghost" disabled={f.busy} onClick={() => f.reload()}>Check the folder again</button>
+        {f.msg && <span className="text-sm text-slate-600">{f.msg}</span>}
+      </div>
+
+      {files.length > 0 && (
+        <div className="border-t border-slate-100 pt-3 overflow-auto">
+          <div className="font-medium text-sm mb-1">In that folder now</div>
+          <table className="w-full">
+            <thead><tr><th className="th">File</th><th className="th">Data</th><th className="th">Size</th><th className="th">Written</th></tr></thead>
+            <tbody>
+              {files.map((b) => (
+                <tr key={b.name}>
+                  <td className="td font-mono text-xs">{b.name}</td>
+                  <td className="td text-xs capitalize">{b.kind === "orders" ? "Order data" : "Customer list"}</td>
+                  <td className="td text-xs">{b.size < 1024 ? `${b.size} B` : `${Math.round(b.size / 1024)} KB`}</td>
+                  <td className="td text-xs text-slate-500">{fmt(b.at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="text-xs text-slate-500">
+        A backup never holds up an import: if the folder is unreachable the customers still get answered, the import
+        still happens, and the reason appears here and in the import history.
       </div>
     </div>
   );

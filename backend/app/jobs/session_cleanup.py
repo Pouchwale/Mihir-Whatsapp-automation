@@ -19,7 +19,8 @@ async def run() -> int:
         res = await db.execute(
             update(Session)
             .where(Session.updated_at < cutoff, Session.step != "START")
-            .values(step="START", so_no=None, po_no=None, fg_code=None, pending_value=None, pending_kind=None, attempts=0, lang_chosen=False)
+            .values(step="START", so_no=None, po_no=None, fg_code=None, pending_value=None, pending_kind=None, attempts=0,
+                    lang_chosen=False, repeat_key=None, repeat_count=0)  # same columns as state_machine.reset
         )
         n = res.rowcount or 0
     if n:

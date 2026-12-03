@@ -14,12 +14,15 @@ from .config import get_settings
 from .db import dispose_db, init_db
 from .jobs import customer_sync, order_refresh, queue_worker, scheduler
 from .logging_setup import setup_logging
-from .routers import (admin, connections, health, templates as templates_router,
-                      wa_templates, webhook, workflows)
-from .services import preflight, settings_store, templates
+from .middleware import AuditTrail, SecurityHeaders
+from .routers import (admin, agent, auth as auth_router, connections, health, insights, system,
+                      templates as templates_router, wa_templates, webhook, workflows)
+from .services import activity, alerts, bot_mode, mailer, preflight, recovery, settings_store, templates
+from .version import VERSION, build
 
 log = structlog.get_logger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static" / "admin"
+STATIC_ROOT = STATIC_DIR.resolve()
 
 
 async def _dev_autoload() -> None:
@@ -53,16 +56,35 @@ async def lifespan(app: FastAPI):
     await init_db()
     await settings_store.load_from_db()
     await templates.load_from_db()
+    await bot_mode.load()
     worker = asyncio.create_task(queue_worker.run_forever())
     scheduler.start()
+    info = build()
+    await activity.record("system", "server_started", target=f"v{VERSION}", detail={**info, "mode": s.app_mode,
+                                                                                    "bot": bot_mode.mode()})
+    if not s.is_dev:  # every start is a deploy or a restart: worth knowing, and a surprise one is a warning sign
+        await alerts.notify(f"Server started: version {VERSION}",
+                            f"The order bot started (commit {info['commit'] or 'unknown'}). Bot is {bot_mode.mode().upper()}. "
+                            "If nobody deployed or restarted it, check who has access to the hosting account.",
+                            level="warning", topic="security")
     if s.is_dev:
         await _dev_autoload()
     elif await order_refresh.count() == 0:
-        asyncio.create_task(order_refresh.run())
+        asyncio.create_task(recovery.run_orders("startup"))
     log.info("app_started", mode=s.app_mode, wati_mocked=s.wati_mocked, orders_source=s.orders_source, db=s.database_url.split("@")[-1])
     try:
         yield
     finally:
+        try:
+            await activity.record("system", "server_stopping", target=f"v{VERSION}")
+            if not s.is_dev:
+                await alerts.notify(f"Server stopping: version {VERSION}",
+                                    "The order bot is shutting down (deploy, restart, or someone stopped it). Customers "
+                                    "are not answered until it is back.", level="warning", topic="security")
+            await asyncio.wait_for(mailer.drain(), timeout=8)
+            await activity.flush(5)
+        except Exception:  # noqa: BLE001 - shutting down must never hang on an email
+            pass
         scheduler.shutdown()
         queue_worker.stop()
         worker.cancel()
@@ -75,7 +97,7 @@ _startup = get_settings()  # app_mode cannot be changed from the dashboard, so r
 # API docs would only advertise the admin surface to strangers.
 app = FastAPI(
     title="WhatsApp Order Status Bot",
-    version="1.0.0",
+    version=VERSION,
     lifespan=lifespan,
     docs_url="/docs" if _startup.is_dev else None,
     redoc_url=None,
@@ -83,9 +105,17 @@ app = FastAPI(
 )
 if _startup.is_dev:
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+# Outermost first: security headers on every response, then the activity trail around the API.
+app.add_middleware(AuditTrail)
+app.add_middleware(SecurityHeaders)
 app.include_router(webhook.router)
+app.include_router(auth_router.router)
+app.include_router(auth_router.users)
+app.include_router(system.router)
+app.include_router(agent.router)
 app.include_router(health.router)
 app.include_router(admin.router)
+app.include_router(insights.router)
 app.include_router(templates_router.router)
 app.include_router(connections.router)
 app.include_router(workflows.router)
@@ -108,8 +138,11 @@ if STATIC_DIR.exists():
             from fastapi import HTTPException
 
             raise HTTPException(status_code=404)
-        candidate = STATIC_DIR / path
-        if path and candidate.is_file():
+        # The path is URL-decoded before it gets here, so "..%2f" arrives as "../". Resolve it and
+        # serve it only if it is still inside the dashboard folder - otherwise anyone could download
+        # backend/.env (WATI token, admin key) with no key at all.
+        candidate = (STATIC_DIR / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(STATIC_ROOT):
             return FileResponse(candidate)
         return FileResponse(STATIC_DIR / "index.html")
 else:

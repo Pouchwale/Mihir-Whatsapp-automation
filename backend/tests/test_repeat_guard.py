@@ -11,7 +11,7 @@ from app.config import apply_overrides, get_settings, overrides
 from app.db import session_scope
 from app.models import AgentHandover, Session
 from app.services import handover
-from tests.flow import GUJ, MEHTA, SHREE, open_menu, send, tap
+from tests.flow import GUJ, MEHTA, SHREE, age_session, open_menu, send, tap
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +32,13 @@ async def _fresh():
 
 def setting(**values):
     apply_overrides({**overrides(), **values})
+
+
+async def counted(phone: str) -> tuple[int, str | None]:
+    """What the guard is holding against this number right now."""
+    async with session_scope() as db:
+        s = await db.get(Session, phone)
+        return (s.repeat_count, s.repeat_key) if s is not None else (0, None)
 
 
 async def ask_status(phone: str, so: str):
@@ -57,6 +64,45 @@ async def test_the_third_time_the_same_order_is_asked_about_the_bot_stops():
     # the conversation is over: the next message is greeted as a fresh one
     again = await send(SHREE, "hi")
     assert again.outcome == "ask_language"
+
+
+async def test_coming_back_later_gets_the_status_again():
+    """Being stopped once is not a life sentence: the count belongs to the conversation, not to the
+    customer, so the same order asked about tomorrow is answered normally."""
+    setting(repeat_limit=3, repeat_action="end")
+    await ask_status(SHREE, "45231")
+    await send(SHREE, "45231")
+    assert (await send(SHREE, "45231")).outcome == "repeat_stopped"
+
+    back = await ask_status(SHREE, "45231")
+    assert back.outcome == "status_delivered" and "In Production" in back.reply_text
+    assert (await send(SHREE, "45231")).outcome == "status_delivered"  # and it takes three again
+    assert (await send(SHREE, "45231")).outcome == "repeat_stopped"
+
+
+async def test_a_quiet_hour_forgets_what_was_counted():
+    setting(repeat_limit=3, repeat_action="end")
+    await ask_status(SHREE, "45231")
+    await send(SHREE, "45231")
+    count, key = await counted(SHREE)
+    assert (count, key) == (2, "45231/fg-1001")
+
+    await age_session(SHREE, get_settings().session_timeout_min + 5)
+    assert (await send(SHREE, "hi")).outcome == "ask_language"  # a new window
+    assert await counted(SHREE) == (0, None)
+
+
+async def test_the_cleanup_job_forgets_it_too():
+    """The nightly reset writes the session columns by hand: it must write these two as well, or a
+    session it resets is not the same as one reset while the customer is talking."""
+    from app.jobs import session_cleanup
+
+    setting(repeat_limit=3, repeat_action="end")
+    await ask_status(SHREE, "45231")
+    await age_session(SHREE, get_settings().session_timeout_min + 5)
+
+    assert await session_cleanup.run() >= 1
+    assert await counted(SHREE) == (0, None)
 
 
 async def test_a_different_order_starts_the_count_again():

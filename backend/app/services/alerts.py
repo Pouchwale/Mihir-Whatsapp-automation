@@ -1,4 +1,5 @@
-"""Operational alerts: Slack incoming webhook if configured, always structured log."""
+"""Operational alerts: always the structured log and the dashboard; email to the addresses that chose
+the alert's topic (System -> Alert emails); Slack too when a webhook is set."""
 from __future__ import annotations
 
 import time
@@ -16,10 +17,16 @@ recent: deque[dict] = deque(maxlen=100)
 _last_sent: dict[str, float] = {}
 
 
-async def notify(title: str, detail: str = "", level: str = "error") -> None:
-    item = {"title": title, "detail": detail[:2000], "level": level, "at": datetime.now(timezone.utc).isoformat()}
+async def notify(title: str, detail: str = "", level: str = "error", topic: str | None = "system") -> None:
+    """`topic` decides who is emailed (see mailer.TOPIC_LABELS); None = dashboard and log only."""
+    item = {"title": title, "detail": detail[:2000], "level": level, "topic": topic,
+            "at": datetime.now(timezone.utc).isoformat()}
     recent.append(item)
-    log.log(40 if level == "error" else 30, "alert", title=title, detail=detail[:500])
+    log.log(40 if level == "error" else 30, "alert", title=title, detail=detail[:500], topic=topic)
+    if topic:
+        from . import mailer  # lazy: mailer needs the database, alerts must import without it
+
+        mailer.notify_topic_soon(topic, title, detail, level)
     url = get_settings().alert_slack_webhook
     if not url:
         return
@@ -30,7 +37,8 @@ async def notify(title: str, detail: str = "", level: str = "error") -> None:
         log.warning("alert_delivery_failed", error=str(e))
 
 
-async def notify_throttled(key: str, title: str, detail: str = "", level: str = "error", min_interval_s: int = 300) -> bool:
+async def notify_throttled(key: str, title: str, detail: str = "", level: str = "error", min_interval_s: int = 300,
+                           topic: str | None = "system") -> bool:
     """At most one alert per `key` per interval. An outage sends one message per customer otherwise,
     which buries the alert it is trying to raise. Returns True when the alert was actually sent."""
     now = time.monotonic()
@@ -38,7 +46,7 @@ async def notify_throttled(key: str, title: str, detail: str = "", level: str = 
     if last is not None and now - last < min_interval_s:
         return False
     _last_sent[key] = now
-    await notify(title, detail, level)
+    await notify(title, detail, level, topic=topic)
     return True
 
 

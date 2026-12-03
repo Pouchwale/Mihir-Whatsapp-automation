@@ -9,7 +9,7 @@ export default function Diagnostics() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Diagnostics</h1>
+          <h1 className="page-title">Diagnostics</h1>
           <p className="text-sm text-slate-500">
             Everything WATI sent us and everything we sent WATI, including what was refused and why.
             If a customer's message never arrives, the answer is on this page.

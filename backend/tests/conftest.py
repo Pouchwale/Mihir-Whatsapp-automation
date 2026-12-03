@@ -106,13 +106,17 @@ def _isolate_module_state():
     """Reset the process-wide state the app keeps between messages, so tests cannot leak into each
     other: the WATI outbox is a capped deque (a long run silently drops the oldest entries), the
     OpenAI breaker stays open for 5 minutes, and both throttles suppress later calls."""
-    from app.services import alerts, intent, rate_limit
+    from app.services import alerts, auth, bot_mode, intent, rate_limit, recovery, wati_status
     from app.services.wati import wati
 
     wati.outbox.clear()
     intent.breaker_reset()
     alerts.reset_throttle()
     rate_limit.reset_webhook_limit()
+    bot_mode._reset_for_tests()
+    wati_status._reset_for_tests()
+    recovery._reset_for_tests()
+    auth.reset_ip_limits()
     yield
 
 

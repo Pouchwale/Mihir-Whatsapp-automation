@@ -32,6 +32,7 @@ from ...config import get_settings
 from ...db import session_scope
 from ...models import MessageLog, NewCustomer, Session, Workflow, WorkflowRun, WorkflowVersion, utcnow
 from .. import alerts, handover, menus, replies
+from .. import team
 from .. import repeat
 from ..intent import Parsed, regex_parse
 from ..templates import button_phrases, norm_trigger, trigger_matches
@@ -226,8 +227,13 @@ class _Conv:
         or marking it solved, brings the bot back."""
         d = action.detail
         if action.kind == "assign" and d.get("to") in ("operator", "team"):
-            who = d.get("email") if d.get("to") == "operator" else ", ".join(d.get("teams") or [])
-            await handover.start(self.db, self.phone, str(who or ""), f"workflow “{wf.title}”")
+            teams = [str(t) for t in (d.get("teams") or [])]
+            who = str(d.get("email") or "") if d.get("to") == "operator" else ", ".join(teams)
+            # WATI knows an email or a team name; Live sessions should say who that is. When the
+            # address matches somebody on your team list, the chat is recorded under their name.
+            member = await team.find(self.db, email=str(d.get("email") or ""), wati_team=teams[0] if teams else "")
+            await handover.start(self.db, self.phone, member.name if member else who,
+                                 f"workflow “{wf.title}”", member.id if member else None)
             self.handed_over = True
         elif (action.kind == "assign" and d.get("to") == "bot") or (
                 action.kind == "chat_status" and d.get("status") == "solved"):

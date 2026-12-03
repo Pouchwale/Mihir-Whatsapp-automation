@@ -500,6 +500,62 @@ async def delivery_health(limit: int = 20) -> dict:
             "last_reason": bad[0].reason if bad else None}
 
 
+async def _accounts_and_alerts(s) -> list[Check]:
+    """People, sign-in codes, alert emails, backups and the bot switch."""
+    import json as _json
+
+    from sqlalchemy import select
+
+    from ..db import session_scope
+    from ..models import AlertRecipient, User
+    from . import bot_mode, gdrive, mailer
+
+    out: list[Check] = []
+    add = _c(out, "Accounts, alerts and backups")
+    async with session_scope() as db:
+        people = (await db.execute(select(User))).scalars().all()
+        recips = (await db.execute(select(AlertRecipient).where(AlertRecipient.active.is_(True)))).scalars().all()
+    owners = [u for u in people if u.role == "owner" and u.active]
+    add("owner_account", "Owner account", "pass" if owners else "fail",
+        f"{len(owners)} owner(s), {len(people)} account(s) in all" if owners else "no owner account yet - the setup "
+        "admin key still opens the dashboard", "" if owners else "Sign out and create the owner account on the "
+        "sign-in page (it asks for the ADMIN_KEY once).", "Sign-in page")
+    mail_problem = mailer.configured(s)
+    add("email", "Email sending", "pass" if not mail_problem else "fail",
+        f"{s.mail_provider}, from {s.mail_from}" if not mail_problem else mail_problem,
+        "" if not mail_problem else "Choose Brevo, Resend or SMTP in System -> Alert emails and press 'Send test'. Without "
+        "it no alert reaches anyone, and admins cannot get sign-in codes by email.", "System -> Alert emails")
+    topics = set()
+    for r in recips:
+        try:
+            topics |= set(_json.loads(r.topics or "[]"))
+        except ValueError:
+            pass
+    must = {"data_failure", "wati_status", "security", "backup"}
+    missing = sorted(must - topics)
+    add("alert_recipients", "Alert emails", "pass" if recips and not missing else ("warn" if recips else "fail"),
+        f"{len(recips)} address(es)" + (f"; nobody gets: {', '.join(missing)}" if missing else ""),
+        "" if recips and not missing else "Add at least one address per alert type in System -> Alert emails.",
+        "System -> Alert emails")
+    otp_ok = (s.otp_channel == "whatsapp" and bool(s.otp_template_name) and not s.wati_mocked) or not mail_problem
+    add("otp_delivery", "Sign-in codes for admins", "pass" if otp_ok else "fail",
+        ("WhatsApp template " + s.otp_template_name if s.otp_channel == "whatsapp" and s.otp_template_name else "email")
+        if otp_ok else "neither a WhatsApp code template nor email is set up",
+        "" if otp_ok else "Set the approved WhatsApp template name in System -> Sign-in & security, or set up email. Otherwise "
+        "admins cannot sign in once their session ends.", "System -> Sign-in & security")
+    drive_problem = gdrive.configured(s)
+    add("offsite_backup", "Daily off-site backup", "pass" if not drive_problem else "fail",
+        f"Google Drive, every day at {s.db_backup_time} IST, kept {s.db_backup_keep_days} days" if not drive_problem
+        else drive_problem, "" if not drive_problem else "Add the service account key and Shared Drive folder in "
+        "System -> Backups, then press 'Test'.", "System -> Backups")
+    tests = bot_mode.test_numbers()
+    add("bot_mode", "Bot switch", "pass" if bot_mode.is_live() else "warn",
+        f"{bot_mode.mode().upper()}; {len(tests)} test number(s)",
+        "" if bot_mode.is_live() else "The bot is OFFLINE: customers get no replies. Switch it Live from the top bar "
+        "when you are ready.", "Top bar")
+    return out
+
+
 async def _not_checked():
     return NOT_CHECKED
 
@@ -558,6 +614,7 @@ async def run_checks(deep: bool = True, base_url: str = "", running_server: bool
         + _data(s, orders_preview, customers_test, orders_n, customers_n, bool(health.get("orders_stale")),
                 templates.audit_custom_conflicts(), empty_slots)
         + _runtime(s, is_sqlite(), scheduler.jobs_info(), int(queued), int(failed), intent.breaker_open(), dashboard_built, running_server)
+        + await _accounts_and_alerts(s)
     )
     counts = {st: sum(1 for c in checks if c.status == st) for st in ("pass", "warn", "fail")}
     return {

@@ -20,10 +20,10 @@ export default function Settings() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Settings</h1>
+      <h1 className="page-title">Settings</h1>
       <ConversationCard />
       <AiCard />
-      <h2 className="text-lg font-semibold pt-2">Orders source</h2>
+      <h2 className="font-display font-black uppercase text-xl leading-none pt-3">Orders source</h2>
       <p className="text-sm text-slate-500">All values come from the backend <code>.env</code>. Change them there and restart. Use "Test fetch" to verify the endpoint, API key and column map without touching the cache.</p>
       <ErrorBox msg={error} />
       {data && (

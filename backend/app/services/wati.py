@@ -89,6 +89,25 @@ def file_name_of(url: str) -> str:
     return unquote(name)[:120] or "file"
 
 
+async def _observe(status: int | None, text: str, path: str) -> None:
+    """Feed the live WATI status (services/wati_status.py) from a real call. A refusal about one
+    message (a closed 24-hour window, a bad number) still proves WATI is up; the network failing,
+    WATI erroring or the token being refused does not."""
+    from . import wati_status
+
+    try:
+        if status is None:
+            await wati_status.note_fail(path, f"cannot reach WATI ({text[:150]})")
+        elif status == 401:  # 403 is one endpoint missing from the token's scopes - WATI itself is fine
+            await wati_status.note_fail(path, "WATI refused the token (401)", certain=True)
+        elif status >= 500:
+            await wati_status.note_fail(path, f"WATI error {status}")
+        else:
+            await wati_status.note_ok(path.split("?")[0])
+    except Exception as e:  # noqa: BLE001 - status keeping must never break a send
+        log.warning("wati_status_update_failed", error=str(e))
+
+
 class WatiClient:
     def __init__(self) -> None:
         self.outbox: deque[dict] = deque(maxlen=500)
@@ -118,7 +137,9 @@ class WatiClient:
             async with httpx.AsyncClient(timeout=20) as client:
                 r = await client.post(self._url(path), headers=self._headers(), params=params, json=json)
         except httpx.HTTPError as e:
+            await _observe(None, str(e), path)
             raise WatiError(str(e)) from e
+        await _observe(r.status_code, r.text[:200], path)
         if r.status_code >= 500 or r.status_code == 429:
             raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
         if r.status_code >= 400:
@@ -207,8 +228,20 @@ class WatiClient:
                    else self.list_payload(body, options, sections))
         return await self._post(path, params={"whatsappNumber": phone}, json=payload)
 
+    def _offline_block(self, phone: str, text: str, kind: str) -> dict | None:
+        """Bot OFFLINE: nothing reaches a customer who is not a test number (services/bot_mode.py)."""
+        from . import bot_mode
+
+        if bot_mode.may_send(phone):
+            return None
+        log.info("wati_blocked_offline", phone=phone, kind=kind)
+        return self._record(phone, text, kind=kind, extra={"sent": False, "blocked": "bot offline"})
+
     # ---- API ----
     async def send_text(self, phone: str, text: str) -> dict:
+        blocked = self._offline_block(phone, text, "text")
+        if blocked is not None:
+            return blocked
         if self.mocked:
             log.info("wati_mock_send", phone=phone, text=text)
             return self._record(phone, text)
@@ -220,12 +253,16 @@ class WatiClient:
             self._record(phone, text, extra={"sent": False, "error": str(e)[:300]})
             log.error("wati_send_failed", phone=phone, error=str(e))
             await alerts.notify_throttled("wati_send_failed", "WhatsApp message could not be sent",
-                                          f"phone={phone}\n{e}\n\nCheck WATI_BASE_URL / WATI_TOKEN and the WATI dashboard.")
+                                          f"phone={phone}\n{e}\n\nCheck WATI_BASE_URL / WATI_TOKEN and the WATI dashboard.",
+                                          topic=None)  # the connection itself is reported by wati_status
             raise
         self._record(phone, text, extra={"sent": True})
         return data
 
     async def send_buttons(self, phone: str, body: str, options: Options, media: dict | None = None) -> dict:
+        blocked = self._offline_block(phone, body, "buttons")
+        if blocked is not None:
+            return blocked
         if self.mocked:
             log.info("wati_mock_send_buttons", phone=phone, text=body, buttons=options.titles())
             return self._record(phone, body, kind="buttons",
@@ -243,6 +280,9 @@ class WatiClient:
             return await self.send_text(phone, body + "\n\n" + options.as_text())
 
     async def send_list(self, phone: str, body: str, options: Options, sections: list[dict] | None = None) -> dict:
+        blocked = self._offline_block(phone, body, "list")
+        if blocked is not None:
+            return blocked
         if self.mocked:
             log.info("wati_mock_send_list", phone=phone, text=body, rows=options.titles())
             return self._record(phone, body, kind="list",
@@ -282,7 +322,9 @@ class WatiClient:
                 r = await client.request(method, self._url(path), headers=headers, params=params, json=json,
                                          files=files)
         except httpx.HTTPError as e:
+            await _observe(None, str(e), path)
             raise WatiError(str(e)) from e
+        await _observe(r.status_code, r.text[:200], path)
         if r.status_code >= 500 or r.status_code == 429:
             raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
         if r.status_code >= 400:
@@ -337,6 +379,9 @@ class WatiClient:
     async def send_template_message(self, phone: str, name: str, params: dict[str, str], broadcast: str) -> dict:
         """v1 sendTemplateMessage. WATI's schema asks for the business number as channel_number; it is
         sent when set in Settings and left out otherwise, which single-number accounts accept."""
+        blocked = self._offline_block(phone, f"template {name}", "template")
+        if blocked is not None:
+            return blocked
         body: dict = {"template_name": name, "broadcast_name": broadcast[:60] or name,
                       "parameters": [{"name": k, "value": str(v)} for k, v in params.items()]}
         channel = get_settings().wati_channel_number.strip()
@@ -351,6 +396,9 @@ class WatiClient:
         WATI's sendSessionFile only takes an uploaded file, so the file is fetched first (public
         addresses only, 16 MB at most). If that fails the customer still gets the caption and the
         link as text - never silence."""
+        blocked = self._offline_block(phone, caption or url, "file")
+        if blocked is not None:
+            return blocked
         if self.mocked:
             log.info("wati_mock_send_file", phone=phone, url=url, caption=caption)
             return self._record(phone, caption, kind="file", extra={"url": url, "media_type": media_type})

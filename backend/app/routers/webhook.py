@@ -122,7 +122,8 @@ async def _bad_token(reason: str, client_ip: str) -> None:
     outcome for an unauthenticated caller but means a genuine token fix also needs a re-registration."""
     await _record_call(401, "rejected", reason, client_ip)
     rate_limit.note_webhook_auth_failure(client_ip)
-    await alerts.notify_throttled("webhook_bad_token", "A call to the webhook was refused", reason, level="warning")
+    await alerts.notify_throttled("webhook_bad_token", "A call to the webhook was refused", reason, level="warning",
+                                  topic="security")
     raise HTTPException(status_code=401, detail="bad token")
 
 
@@ -157,6 +158,9 @@ async def wati_webhook(request: Request, db: AsyncSession = Depends(get_db)):
             f"({len(expected)} characters) on this server. Re-register the webhook with the current value.",
             client_ip)
     rate_limit.note_webhook_authenticated(client_ip)
+    from ..services import wati_status
+
+    wati_status.note_inbound()
 
     # From here the caller IS WATI, so a non-200 costs us deliveries. Absorb what we can.
     declared = request.headers.get("content-length")

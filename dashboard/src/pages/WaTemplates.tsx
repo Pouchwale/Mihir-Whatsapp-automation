@@ -108,7 +108,7 @@ export default function WaTemplates() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-semibold">WhatsApp templates</h1>
+        <h1 className="page-title">WhatsApp templates</h1>
         <p className="text-sm text-slate-500">
           The only messages you can send to someone who has <b>not</b> written to you in the last 24
           hours — order updates, dispatch notices, reminders. Meta has to approve each one first.

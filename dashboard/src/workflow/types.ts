@@ -526,12 +526,34 @@ export interface WorkflowRunInfo {
 export interface HandoverInfo {
   phone: string;
   customer_name: string | null;
+  /** who has this chat, in words - a team member's name, or a typed one */
   assignee: string;
+  /** their row in your team list, when they are on it */
+  assignee_id: number | null;
+  /** "operator" | "team" | "" - what WATI was told, if anything */
+  wati_kind: string;
+  wati_target: string;
+  assigned_at: string | null;
   source: string;
   started_at: string | null;
   last_message_at: string | null;
   /** when the bot takes the chat back by itself; null = only by hand */
   returns_at: string | null;
+}
+
+/** Somebody a chat can be given to: one of your people, or one of your WATI teams. */
+export interface TeamMember {
+  id: number;
+  name: string;
+  wati_email: string;
+  wati_team: string;
+  note: string;
+  active: boolean;
+  /** "operator" | "team" | "" (nothing is sent to WATI) */
+  wati_kind: string;
+  wati_target: string;
+  /** chats they have open right now */
+  chats: number;
 }
 
 /** A number that signed up through the new-numbers workflow. */
@@ -739,7 +761,7 @@ export const DATA_LIST_LINE = "SO {so_no} - {real_status}";
  *  follow the owner's column map, which is why those are fetched. connection_status is not here:
  *  it is the internal status and never reaches a customer. Mirrors schema.DATA_FIELDS. */
 export const DATA_FIELDS: Record<string, string[]> = {
-  orders: ["so_no", "po_no", "fg_item_code", "fg_description", "real_status", "customer_name"],
+  orders: ["so_no", "po_no", "fg_item_code", "fg_description", "real_status", "customer_name", "customer_code"],
   customer: ["customer_code", "customer_name"],
 };
 /** Fields no two rows share, so a customer can tell one row from another. */

@@ -154,21 +154,28 @@ class ReplyContext:
 DEFAULTS = _T  # code defaults; admin overrides come from services.templates.registry
 
 
+_NO_NAME = "\u0000"
+
+
 def render_text(text: str, lang: str, ctx: ReplyContext) -> str:
     item = ""
     if ctx.fg_code:
         item = {"en": f", item {ctx.fg_code}", "hi": f", आइटम {ctx.fg_code}", "gu": f", આઇટમ {ctx.fg_code}"}[lang]
-    return text.format(
+    name = (ctx.customer_name or "").strip()
+    out = text.format(
         real_status=ctx.real_status or "",
         so_no=ctx.so_no or "",
         po_no=ctx.po_no or "",
         fg_code=ctx.fg_code or "",
         n_items=ctx.n_items if ctx.n_items is not None else "",
         value=ctx.value or "",
-        customer_name=(ctx.customer_name or "").strip(),
+        customer_name=name or _NO_NAME,
         support=ctx.support,
         item=item,
     )
+    # A customer list without a name column: "Hello {customer_name}, ..." must read "Hello, ...",
+    # not "Hello , ...". Only the space in front of the missing name goes; nothing else is touched.
+    return out.replace(" " + _NO_NAME, "").replace(_NO_NAME, "") if not name else out
 
 
 def _render(template: str, lang: str, ctx: ReplyContext) -> str:

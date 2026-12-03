@@ -84,8 +84,12 @@ async def test_validation(clean_settings):
     assert "orders_api_url" in await store.save({"orders_source": "http", "orders_api_url": "  "})
     assert "customers_url" in await store.save({"customers_source": "url", "customers_url": ""})
     assert "dropbox_app_key" in await store.save({"customers_source": "dropbox"})
-    bad_map = await store.save({"orders_column_map": {"so_no": "SO", "customer_name": ""}})
+    # every column may be left out now - only a map with nothing in it at all is refused
+    from app.config import DEFAULT_COLUMN_MAP as _all
+
+    bad_map = await store.save({"orders_column_map": {k: "" for k in _all}})
     assert "orders_column_map" in bad_map
+    assert "customers_col_contact" in await store.save({"customers_col_contact": ""})  # the one that cannot go
     # a good column map is kept, unknown fields inside it dropped, and columns it does not mention
     # keep the default header rather than going unread
     from app.config import DEFAULT_COLUMN_MAP

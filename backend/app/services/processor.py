@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..models import MessageLog, utcnow
-from . import alerts, handover, intent, rate_limit, replies, repeat, stt
+from . import alerts, bot_mode, handover, intent, rate_limit, replies, repeat, stt
 from .menus import Options
 from .state_machine import get_or_create_session, step
 from .wati import wati
@@ -118,6 +118,13 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
                 in_row.outcome = "with_agent"
             bound.info("with_agent", assignee=with_agent.assignee)
             return ProcessResult(phone, text, None, None, "with_agent", None)
+        # Bot OFFLINE (Settings -> bot switch): only test numbers are answered. The message is logged,
+        # nothing is sent and the conversation does not move on, so it starts cleanly once Live again.
+        if not bot_mode.may_answer(phone):
+            if in_row:
+                in_row.outcome = "bot_offline"
+            bound.info("bot_offline_not_answered")
+            return ProcessResult(phone, text, None, None, "bot_offline", None)
         allowed, just_exceeded = await rate_limit.check(db, phone)
         if not allowed:
             bound.warning("rate_limited")
@@ -188,7 +195,9 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
         )
     except Exception as e:  # noqa: BLE001 - never leave the customer hanging
         bound.error("processing_failed", error=str(e), tb=traceback.format_exc())
-        await alerts.notify("Message processing failed", f"phone={phone} msg={payload.get('id')}\n{e}\n{traceback.format_exc()[-1500:]}")
+        await alerts.notify_throttled("processing_failed", "Message processing failed",
+                                      f"phone={phone} msg={payload.get('id')}\n{e}\n{traceback.format_exc()[-1500:]}",
+                                      min_interval_s=120, topic="system")
         reply = replies.build("service_down", replies.ReplyContext(support=settings.support_contact), "en")
         try:
             if phone:

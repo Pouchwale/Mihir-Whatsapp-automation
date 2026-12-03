@@ -55,7 +55,7 @@ export default function GoLive() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Go live</h1>
+          <h1 className="page-title">Go live</h1>
           <p className="text-sm text-slate-500">
             One press checks everything a real customer needs: the WhatsApp connection, your order and customer data,
             the security settings and the server itself. Each problem below says exactly what to change and where.

@@ -8,6 +8,7 @@ from sqlalchemy import func, select, text
 from ..config import get_settings
 from ..db import session_scope
 from ..models import OrderCache, SyncRun, utcnow
+from ..version import VERSION
 
 router = APIRouter()
 
@@ -28,6 +29,7 @@ async def status_payload() -> dict:
     stale = orders_fetched is None or (utcnow() - orders_fetched) > timedelta(minutes=s.orders_stale_minutes)
     return {
         "status": "ok" if db_ok else "degraded",
+        "version": VERSION,
         "db": db_ok,
         "mode": s.app_mode,
         "wati_mocked": s.wati_mocked,

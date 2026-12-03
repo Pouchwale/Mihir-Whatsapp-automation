@@ -56,6 +56,7 @@ def clear_order_state(session: Session) -> None:
 def reset(session: Session) -> None:
     """Back to the very beginning: the next message gets the greeting and the language question."""
     clear_order_state(session)
+    repeat.clear(session)  # a new window starts a fresh count, or yesterday's stop would still bite
     session.step = "START"
     session.lang_chosen = False
 

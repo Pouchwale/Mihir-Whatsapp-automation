@@ -14,12 +14,13 @@ from sqlalchemy import delete, func, select
 
 # _norm_header is shared on purpose: "Customer  Name" must match a header the same way here as it
 # does for the order table, or the two pages would disagree about what counts as the same column.
-from ..adapters.orders_base import _norm_header
+from ..adapters.orders_base import _norm_header, cell_to_str
+from ..columns import MERGED_MAX, VALUE_MAX
 from ..adapters.parsers import excel_table
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Customer, SyncRun, utcnow
-from ..services import alerts
+from ..services import alerts, backup, share_links
 from ..utils.phone import normalize_phone
 
 log = structlog.get_logger(__name__)
@@ -36,7 +37,14 @@ def _download_dropbox(s) -> bytes:
     return res.content
 
 
-async def _download_url(s) -> bytes:
+async def _download_url(s) -> tuple[bytes, str]:
+    """Returns (bytes, what was done to the link). A share link from Dropbox, Google Drive, OneDrive or
+    SharePoint is meant for a browser and answers with a preview PAGE; each has a direct-download form
+    and share_links.direct() turns it into that, so a read-only link needs no app keys at all."""
+    blocked = share_links.refuse(s.customers_url)
+    if blocked:
+        raise RuntimeError(blocked)
+    url, note = share_links.direct(s.customers_url)
     headers: dict[str, str] = {}
     params: dict[str, str] = {}
     if s.customers_url_key:
@@ -46,11 +54,19 @@ async def _download_url(s) -> bytes:
             params[s.customers_url_key_name or "apikey"] = s.customers_url_key
         else:
             headers[s.customers_url_key_name or "X-API-Key"] = s.customers_url_key
+    # Merge the key into the URL instead of passing params=: httpx REPLACES a URL's whole query
+    # string with params, which would drop Dropbox's ?rlkey= (the link then refuses) and SharePoint's
+    # ?download=1 - even when there is no key and params is empty.
+    target = httpx.URL(url)
+    if params:
+        target = target.copy_merge_params(params)
     async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-        r = await client.get(s.customers_url, headers=headers, params=params)
+        r = await client.get(target, headers=headers)
     if r.status_code >= 400:
         raise RuntimeError(f"download failed with {r.status_code}: {r.text[:200]}")
-    return r.content
+    if share_links.looks_like_a_web_page(r.content, r.headers.get("content-type")):
+        raise RuntimeError(share_links.page_instead_of_file(url))
+    return r.content, note
 
 
 async def fetch_excel(s) -> tuple[bytes, str]:
@@ -63,7 +79,8 @@ async def fetch_excel(s) -> tuple[bytes, str]:
     if source == "url":
         if not s.customers_url:
             raise RuntimeError("A download link is selected but no URL is set")
-        return await _download_url(s), f"link {s.customers_url.split('?')[0]}"
+        body, note = await _download_url(s)
+        return body, f"link {s.customers_url.split('?')[0]}" + (f" ({note})" if note else "")
     path = s.resolve_path(s.customers_file_path)
     if not path.exists():
         raise RuntimeError(f"file not found: {path}")
@@ -71,13 +88,13 @@ async def fetch_excel(s) -> tuple[bytes, str]:
 
 
 # ---------------- parsing ----------------
-def _resolve(headers: list[str], s) -> tuple[dict[str, str], list[str]]:
-    """Which header holds the phone, the name and (if there is one) the customer code.
+def _resolve(headers: list[str], s) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Which header holds the phone, the name, the customer code and each of the owner's own columns.
 
-    The phone and the name are not optional - without them there is nobody to answer and no name to
-    match orders on. The code is: plenty of customer lists have none, and refusing to import 500
-    customers over a column the bot never needs helps nobody. A code column that is named but not in
-    the file is a warning, so the import still happens and the owner is told what was ignored."""
+    The phone is the one column that cannot be left out - it is how the bot knows who is writing, and a
+    customer without one is nobody it can answer. Everything else is optional. A column that is named
+    but not in the file is a warning, so the import still happens and the owner is told what was
+    ignored - except the column orders are matched on, whose absence means no customer sees an order."""
     normed = {_norm_header(h): h for h in headers}
 
     def find(wanted: str) -> str:
@@ -85,19 +102,67 @@ def _resolve(headers: list[str], s) -> tuple[dict[str, str], list[str]]:
             return ""
         return wanted if wanted in headers else normed.get(_norm_header(wanted), "")
 
-    cols = {"contact": find(s.customers_col_contact), "name": find(s.customers_col_name),
-            "code": find(s.customers_col_code)}
+    wanted = {"contact": s.customers_col_contact, "name": s.customers_col_name, "code": s.customers_col_code,
+              "so": s.customers_col_so}
+    cols = {k: find(v) for k, v in wanted.items()}
     warnings: list[str] = []
-    missing = [wanted for key, wanted in (("contact", s.customers_col_contact), ("name", s.customers_col_name))
-               if not cols[key]]
-    if missing:
-        raise ValueError("missing column(s): " + ", ".join(missing) + f". Headers seen: {headers}")
-    for key, wanted in (("contact", s.customers_col_contact), ("name", s.customers_col_name)):
-        if cols[key] != wanted:
-            warnings.append(f"column '{wanted}' matched '{cols[key]}' case/space-insensitively")
-    if s.customers_col_code and not cols["code"]:
-        warnings.append(f"optional column '{s.customers_col_code}' (customer code) not found")
-    return cols, warnings
+    if not wanted["contact"]:
+        raise ValueError("no WhatsApp number column is set. It is the one column the customer list cannot do "
+                         "without - choose it under Match the columns.")
+    if not cols["contact"]:
+        raise ValueError(f"missing column(s): {wanted['contact']}. Headers seen: {headers}")
+    for key, label in (("contact", "WhatsApp number"), ("name", "customer name"), ("code", "customer code"),
+                       ("so", "SO number")):
+        if wanted[key] and cols[key] and cols[key] != wanted[key]:
+            warnings.append(f"column '{wanted[key]}' matched '{cols[key]}' case/space-insensitively")
+        elif wanted[key] and not cols[key] and key != "contact":
+            warnings.append(f"optional column '{wanted[key]}' ({label}) not found")
+    link = "code" if s.orders_match_by == "code" else "name"
+    if wanted[link] and not cols[link]:
+        # Named, but not in the file: a typo, not a choice. Importing would leave every customer
+        # unable to see an order, so keep the list that works and say which column is wrong.
+        raise ValueError(f"missing column(s): {wanted[link]}. Headers seen: {headers}")
+    if not cols[link]:
+        warnings.append(f"no customer {'code' if link == 'code' else 'name'} column: orders are matched to customers by "
+                        f"{'code' if link == 'code' else 'name'}, so no customer will see an order")
+
+    added: dict[str, str] = {}
+    for col in s.customers_custom_columns or []:
+        got = find(col["header"])
+        if got:
+            added[col["key"]] = got
+        else:
+            warnings.append(f"your column '{col['label']}' ('{col['header']}') not found")
+    return cols, added, warnings
+
+
+SO_MAX = 5000  # every order a customer has is kept; this only stops a broken file filling the table
+
+
+def _merge_extra(customer: Customer, values: dict[str, str]) -> None:
+    """Rows of the same customer often differ in the owner's own columns (one row per order), so the
+    column keeps every distinct value it saw rather than only the first row's."""
+    have = json.loads(customer.extra or "{}")
+    for key, value in values.items():
+        if not value:
+            continue
+        seen = [p for p in str(have.get(key, "")).split(", ") if p]
+        if value in seen:
+            continue
+        joined = ", ".join(seen + [value])
+        if len(joined) > MERGED_MAX:
+            continue  # full: keep what is there rather than cut a value in half
+        have[key] = joined
+    customer.extra = json.dumps(have, ensure_ascii=False) if have else None
+
+
+def _add_so(customer: Customer, so_no: str) -> None:
+    """Keep the SO numbers from a customer's rows, in the order the file lists them, without repeats."""
+    have = json.loads(customer.so_numbers or "[]")
+    so = so_no.strip()
+    if so and so not in have and len(have) < SO_MAX:
+        have.append(so)
+        customer.so_numbers = json.dumps(have, ensure_ascii=False)
 
 
 def parse_customers(body: bytes, s=None) -> tuple[list[Customer], list[dict], list[str], list[str]]:
@@ -109,30 +174,66 @@ def parse_customers(body: bytes, s=None) -> tuple[list[Customer], list[dict], li
         for k in r:
             if k not in headers:
                 headers.append(k)
-    cols, warnings = _resolve(headers, s)
+    cols, added, warnings = _resolve(headers, s)
+    by_code = s.orders_match_by == "code"
     accepted: list[Customer] = []
     rejected: list[dict] = []
-    seen: dict[str, str] = {}
+    seen: dict[str, Customer] = {}  # phone -> the customer built so far, so repeated rows merge
     for i, r in enumerate(raw, start=2):  # Excel row number (1 = header)
         raw_contact = r.get(cols["contact"])
-        name = r.get(cols["name"])
+        name = r.get(cols["name"]) if cols["name"] else None
         code = r.get(cols["code"]) if cols["code"] else None
         name_s = None if name is None else str(name)  # EXACT, no strip
         if isinstance(code, float) and code.is_integer():
             code = int(code)
-        code_s = None if code is None else str(code).strip()
+        code_s = None if code is None else (str(code).strip() or None)
         pr = normalize_phone(raw_contact)
         if not pr.ok:
             rejected.append({"row": i, "contact": str(raw_contact), "name": name_s, "code": code_s, "reason": f"invalid phone: {pr.reason}"})
             continue
-        if not name_s or not name_s.strip():
+        # The value orders are matched on, when the file has that column: a customer without it could
+        # never be shown an order, and an empty value must never be what two records "share".
+        if not by_code and cols["name"] and (not name_s or not name_s.strip()):
             rejected.append({"row": i, "contact": str(raw_contact), "name": name_s, "code": code_s, "reason": "empty customer name"})
             continue
-        if pr.phone in seen:
-            rejected.append({"row": i, "contact": str(raw_contact), "name": name_s, "code": code_s, "reason": f"duplicate phone {pr.phone} (already used by '{seen[pr.phone]}')"})
+        if by_code and cols["code"] and not code_s:
+            rejected.append({"row": i, "contact": str(raw_contact), "name": name_s, "code": code_s, "reason": "empty customer code"})
             continue
-        seen[pr.phone] = name_s
-        accepted.append(Customer(phone_e164=pr.phone, customer_code=code_s, customer_name=name_s, raw_contact=str(raw_contact)))
+        so_s = cell_to_str(r.get(cols["so"])) if cols["so"] else None
+        first = seen.get(pr.phone)
+        if first is not None:
+            # The same number again. With an SO column that is normal - one row per order - and those
+            # rows belong together. Under a DIFFERENT name it is a data problem, and merging them
+            # would hand one company's orders to another, so the row is left out and reported.
+            if (first.customer_name or "") != (name_s or ""):
+                rejected.append({"row": i, "contact": str(raw_contact), "name": name_s, "code": code_s,
+                                 "reason": f"same number as the row for '{first.customer_name}' but a different name"})
+                continue
+            if so_s:
+                _add_so(first, so_s)
+            _merge_extra(first, {k: (cell_to_str(r.get(h)) or "")[:VALUE_MAX] for k, h in added.items()})
+            continue
+        extra = {k: (cell_to_str(r.get(h)) or "")[:VALUE_MAX] for k, h in added.items()}
+        extra = {k: v for k, v in extra.items() if v}
+        customer = Customer(phone_e164=pr.phone, customer_code=(code_s or None) and code_s[:20],
+                            customer_name=name_s or "", raw_contact=str(raw_contact),
+                            extra=json.dumps(extra, ensure_ascii=False) if extra else None)
+        if so_s:
+            _add_so(customer, so_s)
+        seen[pr.phone] = customer
+        accepted.append(customer)
+    if cols["so"]:
+        orders = sum(len(json.loads(c.so_numbers or "[]")) for c in accepted)
+        warnings.append(f"{orders} order number(s) across {len(accepted)} customer(s) - each customer is offered "
+                        "only the SO numbers on their own rows")
+    if rejected:
+        # the same sentence the order table gives, so both pages report a skip the same way
+        why: dict[str, int] = {}
+        for row in rejected:
+            reason = str(row["reason"]).split(" (")[0].split(":")[0]
+            why[reason] = why.get(reason, 0) + 1
+        warnings.append(f"{len(rejected)} row(s) skipped: "
+                        + ", ".join(f"{n} with {reason}" for reason, n in why.items()))
     return accepted, rejected, headers, warnings
 
 
@@ -160,8 +261,20 @@ async def run(file_bytes: bytes | None = None, source_desc: str | None = None) -
                 run_row.ok = True
                 run_row.finished_at = utcnow()
                 db.add(run_row)
+            from ..services import db_backup  # off-site copy of the file, when it changed
+
+            await db_backup.save_import("customers", file_bytes, ".xlsx")
+            kept = backup.save("customers", file_bytes, ".xlsx")
+            if kept is not None:
+                run_row.backup_path = kept.path if kept.ok else None
+                warnings.append(kept.as_note())
+                run_row.warnings = json.dumps(warnings, ensure_ascii=False)
+                async with session_scope() as db:
+                    db.add(run_row)
+                if not kept.ok:
+                    await alerts.notify("Customers imported, but the backup was not saved", kept.error, level="warning", topic="backup")
             if rejected:
-                await alerts.notify("Customer import: rejected rows", json.dumps(rejected, ensure_ascii=False)[:1500], level="warning")
+                await alerts.notify("Customer import: rejected rows", json.dumps(rejected, ensure_ascii=False)[:1500], level="warning", topic=None)
             log.info("customer_sync_done", accepted=len(accepted), rejected=len(rejected), source=source_desc)
         except Exception as e:  # noqa: BLE001
             run_row.ok = False
@@ -170,7 +283,7 @@ async def run(file_bytes: bytes | None = None, source_desc: str | None = None) -
             async with session_scope() as db:
                 db.add(run_row)
             log.error("customer_sync_failed", error=str(e))
-            await alerts.notify("Customer sync failed", str(e))
+            await alerts.notify("Customer sync failed", str(e), topic=None)  # emailed by services/recovery.py
         return run_row
 
 
@@ -199,7 +312,10 @@ async def test_connection(s) -> dict:
         "accepted": len(accepted),
         "rejected": len(rejected),
         "rejected_rows": rejected[:20],
-        "sample": [{"phone": c.phone_e164, "code": c.customer_code, "name": c.customer_name, "raw_contact": c.raw_contact} for c in accepted[:5]],
+        "sample": [{"phone": c.phone_e164, "code": c.customer_code, "name": c.customer_name, "raw_contact": c.raw_contact,
+                    "so_numbers": ", ".join(json.loads(c.so_numbers or "[]")),
+                    "extra": {col["label"]: json.loads(c.extra or "{}").get(col["key"], "")
+                              for col in s.customers_custom_columns or []}} for c in accepted[:5]],
     }
 
 

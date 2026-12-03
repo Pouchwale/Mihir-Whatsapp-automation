@@ -44,6 +44,10 @@ data never leave the server, and there is a test that proves it.
   Excel or HTML), and the customer master from a folder, a network share, Dropbox or an HTTPS link.
 - **Operational tooling**: a go-live readiness check, a diagnostics view of both message directions, a
   command-line health check, scheduled imports, alerting and backups.
+- **Version 2**: personal accounts (owner / admin with a one-time code, employees with ID + password),
+  an Employee inbox, a tamper-evident activity log, per-address alert emails, automatic retry of failed
+  imports, live WhatsApp status, a password-protected bot Live / Offline switch with test numbers, and
+  daily Google Drive backups. **Read [docs/v2-go-live.md](docs/v2-go-live.md) before deploying it.**
 
 ## 2. Quick start
 

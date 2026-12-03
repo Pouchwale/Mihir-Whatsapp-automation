@@ -12,13 +12,14 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..columns import keys_of, read_extra
 from ..config import get_settings
 from ..db import day_of, get_db
 from ..jobs import customer_sync, order_refresh, queue_worker, scheduler, session_cleanup
 from ..models import Customer, InboundQueue, MessageLog, NameMismatchLog, NewCustomer, OrderCache, Session, SyncRun, WebhookLog, utcnow, WorkflowRun
 import structlog
 
-from ..services import alerts, handover, intent, menus, preflight, settings_store
+from ..services import activity, alerts, handover, intent, menus, preflight, recovery, settings_store, team
 from ..services.state_machine import reset
 from ..services.verify import new_customer_name
 from ..services.wati import wati
@@ -30,10 +31,8 @@ log = structlog.get_logger(__name__)
 router = APIRouter()
 
 
-async def require_admin(x_admin_key: str | None = Header(default=None)):
-    s = get_settings()
-    if not x_admin_key or not hmac.compare_digest(x_admin_key, s.admin_key):
-        raise HTTPException(status_code=401, detail="missing or invalid X-Admin-Key")
+# Signed-in owner / admin (or the setup admin key while no account exists): see app/security.py.
+from ..security import require_admin  # noqa: E402  (re-exported: every router imports it from here)
 
 
 api = APIRouter(prefix="/admin/api", dependencies=[Depends(require_admin)])
@@ -321,8 +320,11 @@ async def reply_as_person(phone: str, body: ReplyIn, db: AsyncSession = Depends(
     if await handover.active(db, phone) is None:
         raise HTTPException(409, "The bot is still answering this chat. Click “Hand to a person” first, so it stays "
                                  "quiet while you reply.")
+    from ..services import bot_mode
+
     try:
-        await wati.send_text(phone, text)
+        with bot_mode.human_message():  # a person chose to send it, even while the bot is Offline
+            await wati.send_text(phone, text)
     except Exception as e:  # noqa: BLE001 - whatever WATI said, the agent gets a sentence they can act on
         raise HTTPException(502, str(e).split(" -- ")[-1]) from None
     db.add(MessageLog(phone_e164=phone, direction="out", msg_type="text", text=text, outcome="agent",
@@ -333,7 +335,65 @@ async def reply_as_person(phone: str, body: ReplyIn, db: AsyncSession = Depends(
 
 # ---------------- a person has the chat ----------------
 class HandoverIn(BaseModel):
-    assignee: str = ""
+    assignee: str = ""  # a free-typed name, when it is nobody on the team list
+    member_id: int | None = None  # somebody on your team: their name is used, and WATI is told
+    notify_wati: bool = True  # also give the chat to them in WATI, when we know where to send it
+
+
+async def _tell_wati(db: AsyncSession, phone: str, member) -> str:
+    """Hand the chat to this person or team inside WATI too, so it reaches their own inbox and WATI
+    notifies them. Returns "" when it worked, otherwise WATI's reason - never raises: the assignment
+    on this site stands either way, and an agent needs to know which half happened."""
+    kind, value = team.target_of(member)
+    if not kind:
+        return ""
+    try:
+        if kind == "operator":
+            await wati.assign_operator(phone, value)
+        else:
+            await wati.assign_teams(phone, [value])
+    except Exception as e:  # noqa: BLE001 - WATI's own sentence is the useful part
+        log.warning("wati_assign_failed", phone=phone, target=value, error=str(e))
+        return str(e).split(" -- ")[-1]
+    return ""
+
+
+@api.get("/team")
+async def list_team(db: AsyncSession = Depends(get_db)):
+    """Everyone a chat can be given to, with how many chats each has open right now."""
+    return await team.listing(db)
+
+
+class TeamMemberIn(BaseModel):
+    name: str = ""
+    wati_email: str = ""
+    wati_team: str = ""
+    note: str = ""
+    active: bool = True
+
+
+@api.post("/team")
+async def add_team_member(body: TeamMemberIn, db: AsyncSession = Depends(get_db)):
+    return await _save_member(db, None, body)
+
+
+@api.put("/team/{member_id}")
+async def edit_team_member(member_id: int, body: TeamMemberIn, db: AsyncSession = Depends(get_db)):
+    return await _save_member(db, member_id, body)
+
+
+async def _save_member(db: AsyncSession, member_id: int | None, body: TeamMemberIn):
+    try:
+        row = await team.save(db, member_id, body.model_dump())
+    except team.TeamError as e:
+        raise HTTPException(400, str(e)) from None
+    return team.to_dict(row)
+
+
+@api.delete("/team/{member_id}")
+async def remove_team_member(member_id: int, db: AsyncSession = Depends(get_db)):
+    """Chats they are handling keep their name; only the list loses them."""
+    return {"ok": await team.remove(db, member_id)}
 
 
 @api.get("/handovers")
@@ -344,12 +404,24 @@ async def list_handovers(db: AsyncSession = Depends(get_db)):
 
 @api.post("/handovers/{phone}")
 async def hand_to_person(phone: str, body: HandoverIn, db: AsyncSession = Depends(get_db)):
-    """Quieten the bot for a chat an agent picked up directly in WATI."""
+    """Give the chat to somebody: the bot goes quiet, and the chat is theirs until it is handed back.
+
+    Assigning a chat that is already with a person passes it on instead - the customer has been
+    waiting since the hand-over started, and that clock does not restart because it changed hands."""
     phone = phone.strip()
     if not phone.isdigit():
         raise HTTPException(400, "Give the phone number as digits, with the country code.")
-    await handover.start(db, phone, body.assignee.strip(), "the dashboard")
-    return {"ok": True}
+    member = await team.get(db, body.member_id)
+    if body.member_id and member is None:
+        raise HTTPException(404, "That person is no longer on your team list. Refresh the page and choose again.")
+    who = member.name if member else body.assignee.strip()
+    already = await handover.active(db, phone)
+    if already is not None:
+        await handover.reassign(db, phone, who, member.id if member else None)
+    else:
+        await handover.start(db, phone, who, "the dashboard", member.id if member else None)
+    problem = await _tell_wati(db, phone, member) if body.notify_wati else ""
+    return {"ok": True, "assignee": who, "passed_on": already is not None, "wati_error": problem}
 
 
 @api.delete("/handovers/{phone}")
@@ -427,14 +499,18 @@ async def list_imports(db: AsyncSession = Depends(get_db), kind: str | None = No
 
 @api.post("/import-customers")
 async def import_customers(file: UploadFile | None = File(default=None)):
-    body = await file.read() if file else None
-    r = await customer_sync.run(body, source_desc=f"upload {file.filename}" if file else None)
+    if file is None:  # "Import now" from the configured source: failures retry automatically
+        return _run_dict(await recovery.run_customers("manual (dashboard)"))
+    body = await file.read()
+    r = await customer_sync.run(body, source_desc=f"upload {file.filename}")
+    await activity.record("data", "customers_uploaded", target=file.filename, ok=r.ok,
+                          detail={"accepted": r.accepted, "rejected": r.rejected, "error": r.error})
     return _run_dict(r)
 
 
 @api.post("/refresh-orders")
 async def refresh_orders():
-    return _run_dict(await order_refresh.run())
+    return _run_dict(await recovery.run_orders("manual (dashboard)"))
 
 
 @api.post("/test-fetch")
@@ -468,13 +544,26 @@ async def queue_status(db: AsyncSession = Depends(get_db), limit: int = 50):
 async def list_customers(db: AsyncSession = Depends(get_db), q: str | None = None, limit: int = 500):
     stmt = select(Customer).order_by(Customer.customer_name).limit(limit)
     if q:
-        stmt = stmt.where((Customer.customer_name.ilike(f"%{q}%")) | (Customer.phone_e164.ilike(f"%{q}%")) | (Customer.customer_code.ilike(f"%{q}%")))
+        # an SO number is the thing people actually search for ("who is 45231?"), so the list of
+        # order numbers from the customer export is searched too
+        stmt = stmt.where((Customer.customer_name.ilike(f"%{q}%")) | (Customer.phone_e164.ilike(f"%{q}%"))
+                          | (Customer.customer_code.ilike(f"%{q}%")) | (Customer.so_numbers.ilike(f"%{q}%")))
     rows = (await db.execute(stmt)).scalars().all()
-    so_by_name: dict[str, set[str]] = {}
-    for so, name in (await db.execute(select(OrderCache.so_no, OrderCache.customer_name))).all():
-        so_by_name.setdefault(name, set()).add(so)
+    # the same link the bot uses: name byte-for-byte, or customer code when Settings say so
+    code = get_settings().orders_match_by == "code"
+    so_by_link: dict[str, set[str]] = {}
+    for so, name, ccode in (await db.execute(select(OrderCache.so_no, OrderCache.customer_name, OrderCache.customer_code))).all():
+        link = (ccode or "").strip().upper() if code else name
+        if link and so:
+            so_by_link.setdefault(link, set()).add(so)
+    s = get_settings()
+    customer_cols = s.customers_custom_columns or []
+    so_label = (s.customers_col_so or "").strip() or "SO numbers"
     return [{"phone": c.phone_e164, "code": c.customer_code, "name": c.customer_name, "raw_contact": c.raw_contact, "imported_at": _dt(c.imported_at),
-             "so_numbers": sorted(so_by_name.get(c.customer_name, []))} for c in rows]
+             "extra": _labelled(c.extra, customer_cols), "listed_so": json.loads(c.so_numbers or "[]"),
+             "so_label": so_label,
+             "so_numbers": sorted(so_by_link.get((c.customer_code or "").strip().upper() if code else c.customer_name, []))}
+            for c in rows]
 
 
 @api.get("/orders")
@@ -483,8 +572,17 @@ async def list_orders(db: AsyncSession = Depends(get_db), q: str | None = None, 
     if q:
         stmt = stmt.where((OrderCache.so_no.ilike(f"%{q}%")) | (OrderCache.po_no.ilike(f"%{q}%")) | (OrderCache.customer_name.ilike(f"%{q}%")) | (OrderCache.fg_item_code.ilike(f"%{q}%")))
     rows = (await db.execute(stmt)).scalars().all()
+    order_cols = get_settings().orders_custom_columns or []
     return [{"id": r.id, "so_no": r.so_no, "po_no": r.po_no, "fg_item_code": r.fg_item_code, "customer_name": r.customer_name,
-             "connection_status": r.connection_status, "real_status": r.real_status, "fetched_at": _dt(r.fetched_at)} for r in rows]
+             "customer_code": r.customer_code, "fg_description": r.fg_description,
+             "connection_status": r.connection_status, "real_status": r.real_status, "fetched_at": _dt(r.fetched_at),
+             "extra": _labelled(r.extra, order_cols)} for r in rows]
+
+
+def _labelled(raw: str | None, columns: list[dict]) -> dict[str, str]:
+    """Added-column values under the labels the owner gave them, for Browse data."""
+    values = read_extra(raw, keys_of(columns))
+    return {c["label"]: values.get(c["key"], "") for c in columns}
 
 
 @api.get("/outbox")
@@ -557,12 +655,12 @@ async def simulate(body: SimulateIn, db: AsyncSession = Depends(get_db)):
 # ---------------- spec aliases ----------------
 @legacy.post("/import-customers")
 async def legacy_import():
-    return _run_dict(await customer_sync.run())
+    return _run_dict(await recovery.run_customers("manual (API)"))
 
 
 @legacy.post("/refresh-orders")
 async def legacy_refresh():
-    return _run_dict(await order_refresh.run())
+    return _run_dict(await recovery.run_orders("manual (API)"))
 
 
 @legacy.get("/mismatches")

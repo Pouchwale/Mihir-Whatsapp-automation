@@ -28,12 +28,12 @@ export const NODE_ICON: Record<NodeKind, LucideIcon> = {
 /** A colour per palette group, so the canvas can be read at a glance: what talks to the customer,
  *  what routes, what reaches outside. `mini` is the minimap swatch. */
 export const GROUP_STYLE: Record<NodeMeta["group"], { chip: string; bar: string; mini: string }> = {
-  Say: { chip: "bg-sky-50 text-sky-600", bar: "bg-sky-500", mini: "#0ea5e9" },
-  Route: { chip: "bg-violet-50 text-violet-600", bar: "bg-violet-500", mini: "#8b5cf6" },
-  Remember: { chip: "bg-amber-50 text-amber-600", bar: "bg-amber-400", mini: "#f59e0b" },
-  People: { chip: "bg-rose-50 text-rose-600", bar: "bg-rose-500", mini: "#f43f5e" },
-  Outside: { chip: "bg-indigo-50 text-indigo-600", bar: "bg-indigo-500", mini: "#6366f1" },
-  Finish: { chip: "bg-slate-100 text-slate-600", bar: "bg-slate-400", mini: "#64748b" },
+  Say: { chip: "bg-sky-100 text-sky-700", bar: "bg-pw-blue", mini: "#149EDA" },
+  Route: { chip: "bg-pink-100 text-pink-800", bar: "bg-pw-pink", mini: "#FE4587" },
+  Remember: { chip: "bg-pw-yellow text-ink", bar: "bg-pw-yellow", mini: "#F3E33F" },
+  People: { chip: "bg-orange-100 text-orange-700", bar: "bg-pw-orange", mini: "#FF561D" },
+  Outside: { chip: "bg-sky-200 text-sky-900", bar: "bg-pw-blue-shade", mini: "#0E7BAB" },
+  Finish: { chip: "bg-slate-100 text-ink", bar: "bg-ink", mini: "#111111" },
 };
 
 export function styleOf(kind: NodeKind) {

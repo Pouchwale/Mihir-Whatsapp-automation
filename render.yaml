@@ -23,7 +23,9 @@ services:
     rootDir: backend
     plan: free # free instances sleep when idle: the first customer message after a nap is slow
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # --proxy-headers / --forwarded-allow-ips: Render's proxy passes the visitor's real address, so the
+    # activity log and the sign-in lockout see the person, not the proxy.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /health
     envVars:
       # ---- supplied by Render ----
@@ -65,6 +67,16 @@ services:
         sync: false
       # Shown to customers in the "contact us" and "could not verify" replies. Use a real one.
       - key: SUPPORT_CONTACT
+        sync: false
+
+      # ---- email: alerts, and the admins' sign-in codes when WhatsApp cannot deliver ----
+      # Set these BEFORE the first deploy of v2: an admin whose session ends needs a code to sign in again.
+      # They can also be set later in the dashboard (System -> Alert emails), which then wins.
+      - key: MAIL_PROVIDER
+        value: brevo # brevo | resend | smtp
+      - key: MAIL_FROM
+        sync: false # e.g. alerts@pouchwale.com, verified with the email service
+      - key: MAIL_API_KEY
         sync: false
 
       # ---- optional; uncomment what you need ----

@@ -17,8 +17,12 @@ class Customer(Base):
     __tablename__ = "customers"
     phone_e164: Mapped[str] = mapped_column(String(15), primary_key=True)
     customer_code: Mapped[str | None] = mapped_column(String(20))
-    customer_name: Mapped[str] = mapped_column(String(255))  # EXACTLY as in Excel
+    customer_name: Mapped[str] = mapped_column(String(255))  # EXACTLY as in Excel; "" when the list has no name column
     raw_contact: Mapped[str | None] = mapped_column(String(50))
+    extra: Mapped[str | None] = mapped_column(Text)  # JSON: the owner's added columns (app/columns.py)
+    # JSON list: the SO numbers this customer's rows carried in the SAP export, when it has an SO
+    # column. This is what they are offered and what they are allowed to ask about.
+    so_numbers: Mapped[str | None] = mapped_column(Text)
     imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -29,8 +33,10 @@ class OrderCache(Base):
     po_no: Mapped[str | None] = mapped_column(String(50), index=True)
     fg_item_code: Mapped[str | None] = mapped_column(String(50))
     fg_description: Mapped[str | None] = mapped_column(String(255))  # what the item IS, for a customer to read
-    customer_name: Mapped[str] = mapped_column(String(255), index=True)  # EXACTLY as returned by source
+    customer_name: Mapped[str] = mapped_column(String(255), index=True)  # EXACTLY as returned by source; "" when not mapped
+    customer_code: Mapped[str | None] = mapped_column(String(50), index=True)  # for matching orders by code
     connection_status: Mapped[str | None] = mapped_column(String(100))  # internal only, never sent
+    extra: Mapped[str | None] = mapped_column(Text)  # JSON: the owner's added columns (app/columns.py)
     real_status: Mapped[str | None] = mapped_column(String(100))  # the only field shown to customer
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -109,6 +115,7 @@ class SyncRun(Base):
     raw_headers: Mapped[str | None] = mapped_column(Text)  # JSON list
     warnings: Mapped[str | None] = mapped_column(Text)  # JSON list
     error: Mapped[str | None] = mapped_column(Text)
+    backup_path: Mapped[str | None] = mapped_column(String(500))  # the copy kept by services/backup.py
 
 
 class Template(Base):
@@ -238,12 +245,34 @@ class AgentHandover(Base):
     __tablename__ = "agent_handovers"
     phone_e164: Mapped[str] = mapped_column(String(15), primary_key=True)
     active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    assignee: Mapped[str | None] = mapped_column(String(255))  # operator email or team names
+    assignee: Mapped[str | None] = mapped_column(String(255))  # who has it, in words: a team member's name, or the email / team WATI was given
+    assignee_id: Mapped[int | None] = mapped_column(Integer, index=True)  # team_members.id, when it was one of yours
     source: Mapped[str | None] = mapped_column(String(120))  # which workflow, or the dashboard
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime)  # when this person got it (a hand-over can be passed on)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime)  # the customer's latest message
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
     end_reason: Mapped[str | None] = mapped_column(String(120))
+
+
+class TeamMember(Base):
+    """Someone a chat can be given to: a person on your team, or one of your WATI teams.
+
+    The name is what the dashboard shows; `wati_email` (one person) or `wati_team` (a WATI team) is
+    who WATI is told to give the chat to, so the agent sees it in their own WATI inbox and gets
+    WATI's notification. Neither is required - a member with neither is recorded here only.
+
+    Deleting a member never rewrites the chats they had: AgentHandover keeps the name it was given.
+    """
+
+    __tablename__ = "team_members"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120))
+    wati_email: Mapped[str | None] = mapped_column(String(255))  # WATI login: assigns the chat to that operator
+    wati_team: Mapped[str | None] = mapped_column(String(120))  # WATI team name, spelled as in WATI
+    note: Mapped[str | None] = mapped_column(String(255))  # "Sales, mornings" - for whoever is assigning
+    active: Mapped[bool] = mapped_column(Boolean, default=True)  # off = keep the record, stop offering them
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class NewCustomer(Base):
@@ -270,3 +299,128 @@ class QuestionPreset(Base):
     label: Mapped[str] = mapped_column(String(40))
     spec: Mapped[str] = mapped_column(Text)  # the question's settings as JSON (see workflow/presets.py)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# ======================= people, sign-in and the activity trail =======================
+ROLES = ("owner", "admin", "agent")
+
+
+class User(Base):
+    """Someone who signs in to the dashboard.
+
+    owner / admin: phone number + password + a one-time code (WhatsApp, email as the fallback).
+    agent: their user ID + password, and they only ever see the chats handed to them.
+    An agent is linked to a TeamMember, which is what a hand-over is assigned to."""
+
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    role: Mapped[str] = mapped_column(String(10), index=True)  # owner | admin | agent
+    username: Mapped[str] = mapped_column(String(60), unique=True)  # an agent's sign-in ID; admins may use it too
+    name: Mapped[str] = mapped_column(String(120))
+    phone: Mapped[str | None] = mapped_column(String(15), unique=True)  # admins sign in with it
+    email: Mapped[str | None] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    team_member_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime)
+    known_devices: Mapped[str] = mapped_column(Text, default="[]")  # JSON: fingerprints seen at sign-in
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only a hash of the token is stored, so a copy of the database cannot be
+    used to sign in."""
+
+    __tablename__ = "auth_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    ip: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+
+class OtpChallenge(Base):
+    """A one-time code waiting to be typed in: to finish an admin sign-in, or to approve one
+    dangerous action (bot live/offline, restore, removing a user...). Only a hash of the code is kept."""
+
+    __tablename__ = "otp_challenges"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # random, given to the browser
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    purpose: Mapped[str] = mapped_column(String(40))  # login | action:<name>
+    code_hash: Mapped[str] = mapped_column(String(64))
+    channel: Mapped[str | None] = mapped_column(String(20))  # whatsapp | email | console
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    ip: Mapped[str | None] = mapped_column(String(45))
+
+
+class ActivityLog(Base):
+    """Every action, by anyone or anything: who, when, from where, what, and what changed.
+
+    Append-only: nothing in the app updates or deletes a row. Each row also carries a hash of itself
+    chained to the row before (`prev_hash`), so an edit made straight in the database breaks the chain
+    and the Activity page says so."""
+
+    __tablename__ = "activity_log"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    actor_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    actor: Mapped[str] = mapped_column(String(120))  # a person's name, or "system" / "webhook" / "customer"
+    role: Mapped[str | None] = mapped_column(String(10))
+    ip: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(20), index=True)  # auth | settings | bot | data | chat | security | system | api
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    target: Mapped[str | None] = mapped_column(String(255))
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    detail: Mapped[str] = mapped_column(Text, default="{}")  # JSON: before / after / request ...
+    prev_hash: Mapped[str] = mapped_column(String(64))
+    hash: Mapped[str] = mapped_column(String(64))
+
+
+ALERT_TOPICS = ("data_failure", "data_recovered", "wati_status", "security", "bot_mode", "backup", "staff", "system")
+
+
+class AlertRecipient(Base):
+    """An address that receives alert emails, and which kinds (topics, a JSON list of ALERT_TOPICS)."""
+
+    __tablename__ = "alert_recipients"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True)
+    name: Mapped[str | None] = mapped_column(String(120))
+    topics: Mapped[str] = mapped_column(Text, default="[]")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class EmailLog(Base):
+    """Every email the app tried to send, and whether it went."""
+
+    __tablename__ = "email_log"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    recipients: Mapped[str] = mapped_column(Text)
+    topic: Mapped[str | None] = mapped_column(String(30))
+    subject: Mapped[str] = mapped_column(String(255))
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class WatiStatusEvent(Base):
+    """Each time the WATI connection changed state (up / down / simulated), and why."""
+
+    __tablename__ = "wati_status_events"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    state: Mapped[str] = mapped_column(String(12))  # up | down | degraded | simulated
+    reason: Mapped[str | None] = mapped_column(Text)

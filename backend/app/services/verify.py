@@ -2,7 +2,8 @@
 
 1. customer = customers.find(phone_e164 = waId)            none -> verify_failed
 2. rows = orders_cache.where(so_no = SO) [or po_no = PO]   none -> not_found
-3. keep rows where row.customer_name == customer.customer_name (byte-exact)
+3. keep rows that are this customer's: customer_name byte-exact, or customer_code when
+   Settings match orders by code (see `owns`)
                                                             none -> log mismatch, verify_failed
 4. one row -> real_status ; many -> ask FG, later filter by fg_item_code == given
 """
@@ -16,6 +17,7 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import get_settings
 from ..models import Customer, NameMismatchLog, NewCustomer, OrderCache
 
 LookupKind = Literal["ok", "not_found", "mismatch"]
@@ -32,16 +34,75 @@ async def find_customer(db: AsyncSession, phone_e164: str) -> Customer | None:
     return await db.get(Customer, phone_e164)
 
 
-async def customer_orders(db: AsyncSession, customer: Customer) -> list[OrderCache]:
-    """All cached rows whose API customer name is byte-identical to the customer's Excel name.
-    SQL equality may be collation-lenient on MySQL (case / trailing space), so re-filter in Python."""
-    rows = (await db.execute(select(OrderCache).where(OrderCache.customer_name == customer.customer_name))).scalars()
-    return [r for r in rows if name_matches(customer.customer_name, r.customer_name)]
+def listed_orders(customer: Customer | None) -> list[str]:
+    """The SO numbers the SAP export put on this customer's rows. Empty means the export has no SO
+    column at all, and the older rule applies: what PPC holds under their name is theirs."""
+    if customer is None or not getattr(customer, "so_numbers", None):
+        return []
+    try:
+        got = json.loads(customer.so_numbers or "[]")
+    except ValueError:
+        return []
+    return [str(x) for x in got if str(x).strip()] if isinstance(got, list) else []
+
+
+def was_listed(customer: Customer | None, so_no: str | None) -> bool:
+    """Is this SO one of theirs according to the customer list? Compared the lenient way a customer
+    types it (case, spaces, dashes and an "SO" prefix all ignored)."""
+    listed = listed_orders(customer)
+    if not listed:
+        return True  # no SO column in the export: this check is not in play
+    wanted = set(key_variants(str(so_no or ""), "SO"))
+    return any(set(key_variants(one, "SO")) & wanted for one in listed)
+
+
+def by_code() -> bool:
+    return get_settings().orders_match_by == "code"
+
+
+async def customer_orders(db: AsyncSession, customer: Customer, *, listed_only: bool = False) -> list[OrderCache]:
+    """All cached rows that belong to this customer (see `owns`). SQL equality may be collation-lenient
+    on MySQL (case / trailing space), so every row is re-checked in Python.
+
+    `listed_only` adds the second rule the workflows use: keep only the orders the SAP export put on
+    this customer's own rows, so a workflow offers what BOTH data sets agree on. The built-in
+    order-status bot does not ask for it - it works from the PPC table under their name, as it always
+    has."""
+    if by_code():
+        code = _norm_code(customer.customer_code)
+        if not code:
+            return []
+        rows = (await db.execute(select(OrderCache).where(func.upper(func.trim(OrderCache.customer_code)) == code))).scalars()
+    else:
+        if not customer.customer_name:
+            return []
+        rows = (await db.execute(select(OrderCache).where(OrderCache.customer_name == customer.customer_name))).scalars()
+    kept = [r for r in rows if owns(customer, r)]
+    if listed_only and listed_orders(customer):
+        kept = [r for r in kept if was_listed(customer, r.so_no)]
+    return kept
+
+
+def owns(customer: Customer, row: OrderCache) -> bool:
+    """Whether an order row is this customer's: the one check between a WhatsApp number and an order.
+
+    By name (the default) the two names must be byte-identical. By code the two customer codes must
+    be the same, ignoring case and surrounding spaces - a code is an identifier, not a spelling. Either
+    way a blank value matches nothing, so a list with no name column can never make every order
+    everybody's."""
+    if by_code():
+        mine = _norm_code(customer.customer_code)
+        return bool(mine) and mine == _norm_code(row.customer_code)
+    return name_matches(customer.customer_name, row.customer_name)
+
+
+def _norm_code(code: str | None) -> str:
+    return (code or "").strip().upper()
 
 
 def name_matches(excel_name: str | None, api_name: str | None) -> bool:
-    """Strict byte-for-byte equality. No trim, no case fold."""
-    if excel_name is None or api_name is None:
+    """Strict byte-for-byte equality. No trim, no case fold. Blank never matches blank."""
+    if not excel_name or not api_name:
         return False
     return excel_name.encode("utf-8") == api_name.encode("utf-8")
 
@@ -51,8 +112,14 @@ async def lookup_orders(
     customer: Customer,
     so_no: str | None = None,
     po_no: str | None = None,
+    *,
+    listed_only: bool = False,
 ) -> Lookup:
     if not so_no and not po_no:
+        return Lookup("not_found")
+    if listed_only and so_no and not was_listed(customer, so_no):
+        # Not on their rows in the customer list. Whatever PPC says about that SO, a workflow using
+        # this rule treats it as an order this number was never given.
         return Lookup("not_found")
     col, given, prefix = (OrderCache.so_no, so_no, "SO") if so_no else (OrderCache.po_no, po_no, "PO")
     rows = list((await db.execute(select(OrderCache).where(col == given))).scalars())
@@ -64,25 +131,29 @@ async def lookup_orders(
     if not rows:
         return Lookup("not_found")
 
-    kept = [r for r in rows if name_matches(customer.customer_name, r.customer_name)]
+    kept = [r for r in rows if owns(customer, r)]
     if not kept:
-        # log every distinct API name we saw for this SO
+        # log every distinct name (or code) we saw for this SO, so the owner can see why it was refused
+        code = by_code()
         seen: set[str] = set()
         for r in rows:
-            if r.customer_name in seen:
+            theirs = f"code {r.customer_code or '(blank)'}" if code else r.customer_name
+            if theirs in seen:
                 continue
-            seen.add(r.customer_name)
+            seen.add(theirs)
             db.add(
                 NameMismatchLog(
                     phone_e164=customer.phone_e164,
-                    excel_name=customer.customer_name,
-                    api_name=r.customer_name,
+                    excel_name=f"code {customer.customer_code or '(blank)'}" if code else customer.customer_name,
+                    api_name=theirs,
                     so_no=r.so_no,
                 )
             )
         await db.flush()
         return Lookup("mismatch", rows=[], so_no=rows[0].so_no)
 
+    if listed_only and not so_no and not was_listed(customer, kept[0].so_no):
+        return Lookup("not_found")  # found by PO number, but that SO is not on their rows either
     resolved_so = kept[0].so_no
     # PO may map to several SOs; keep the rows of the first SO deterministically
     if not so_no:

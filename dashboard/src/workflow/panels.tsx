@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import {
   AI_FAQ_MAX, BUILTIN_ORDER_STATUS, CHAT_STATUSES, DATA_FIELDS, DATA_LIST_LINE, DATA_ROWS_MAX, DataFieldsInfo,
-  WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
+  TeamMember, WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
 } from "./types";
 
 export type Set = (p: Partial<WfNode>) => void;
@@ -93,8 +93,24 @@ export function TagsPanel({ node, set }: { node: WfNode; set: Set }) {
   );
 }
 
+/** Your team list, so an Assign step can point at somebody you have already written down rather
+ *  than a retyped email. Loaded once per page; an empty list just means nothing is offered. */
+let cachedTeam: TeamMember[] | null = null;
+
+function useTeam(): TeamMember[] {
+  const [got, setGot] = useState<TeamMember[]>(cachedTeam ?? []);
+  useEffect(() => {
+    if (cachedTeam) return;
+    api.team().then((t) => { cachedTeam = t; setGot(t); }).catch(() => setGot([]));
+  }, []);
+  return got;
+}
+
 export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
   const to = node.to ?? "team";
+  const team = useTeam().filter((m) => m.active);
+  const emails = team.filter((m) => m.wati_email);
+  const teams = team.filter((m) => m.wati_team);
   return (
     <div className="space-y-2">
       <label className="block space-y-1">
@@ -108,15 +124,38 @@ export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
       {to === "operator" && (
         <label className="block space-y-1">
           <span className="text-xs font-medium text-slate-600">Their WATI email address</span>
-          <input className="input w-full font-mono" value={node.email ?? ""} placeholder="sales@yourcompany.com"
-            onChange={(e) => set({ email: e.target.value })} />
+          <input className="input w-full font-mono" list="team-emails" value={node.email ?? ""}
+            placeholder="sales@yourcompany.com" onChange={(e) => set({ email: e.target.value })} />
+          <datalist id="team-emails">
+            {emails.map((m) => <option key={m.id} value={m.wati_email}>{m.name}</option>)}
+          </datalist>
+          {emails.length > 0 && (
+            <span className="block text-[11px] text-slate-500">
+              On your team:{" "}
+              {emails.map((m) => (
+                <button key={m.id} type="button" className="text-brand-700 hover:underline mr-1.5"
+                  onClick={() => set({ email: m.wati_email })}>{m.name}</button>
+              ))}
+            </span>
+          )}
         </label>
       )}
       {to === "team" && (
         <div className="space-y-1">
           <span className="text-xs font-medium text-slate-600">Team name, exactly as in WATI</span>
-          <StringList values={node.teams ?? []} onChange={(teams) => set({ teams })}
+          <StringList values={node.teams ?? []} onChange={(next) => set({ teams: next })}
             placeholder="e.g. Sales" addLabel="+ Add a team" />
+          {teams.length > 0 && (
+            <span className="block text-[11px] text-slate-500">
+              On your team:{" "}
+              {teams.map((m) => (
+                <button key={m.id} type="button" className="text-brand-700 hover:underline mr-1.5"
+                  onClick={() => set({ teams: [...new Set([...(node.teams ?? []), m.wati_team])] })}>
+                  {m.wati_team}
+                </button>
+              ))}
+            </span>
+          )}
         </div>
       )}
       {to !== "bot" && (
@@ -129,7 +168,8 @@ export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
       <div className="text-[11px] text-slate-500">
         WATI identifies a person by email and a team by name, and gives no way to list either — so
         these are typed and spelling matters. Assigning is a WATI Pro/Business feature; on a lower
-        plan the chat still lands in WATI&apos;s Unassigned queue.
+        plan the chat still lands in WATI&apos;s Unassigned queue. When the address matches somebody
+        on <b>Your team</b> in Live sessions, the chat is shown there under their name.
       </div>
     </div>
   );

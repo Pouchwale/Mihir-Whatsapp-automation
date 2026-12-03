@@ -7,8 +7,9 @@ import json
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from .orders_base import FetchResult
-from .parsers import detect_format, parse
+from ..services import share_links
+from .orders_base import FetchResult, matched_columns
+from .parsers import detect_format, parse_explained
 
 
 class OrdersApiError(Exception):
@@ -47,15 +48,29 @@ class HttpSource:
                 body_arg = {"json": json.loads(s.orders_api_body)}
             except ValueError:
                 body_arg = {"content": s.orders_api_body}
+        # A Dropbox / Drive / OneDrive share link answers with a preview page; turn it into the
+        # direct-download form, exactly as the customer list does.
+        blocked = share_links.refuse(s.orders_api_url)
+        if blocked:
+            raise RuntimeError(blocked)
+        link, _note = share_links.direct(s.orders_api_url)
+        # Merge the key into the URL rather than passing params=: httpx replaces a URL's whole query
+        # string with params, so ".../orders?company=pouchwale&page=1" would lose both and the API
+        # would answer a different question than the one on the page.
+        url = httpx.URL(link)
+        if params:
+            url = url.copy_merge_params(params)
         try:
             async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-                r = await client.request(s.orders_api_method, s.orders_api_url, headers=headers, params=params, **body_arg)
+                r = await client.request(s.orders_api_method, url, headers=headers, **body_arg)
         except httpx.HTTPError as e:
             raise OrdersApiError(str(e)) from e
         if r.status_code >= 500 or r.status_code == 429:
             raise OrdersApiError(f"orders api {r.status_code}")
         if r.status_code >= 400:
             raise RuntimeError(f"orders api {r.status_code}: {r.text[:300]}")
+        if share_links.is_share_link(link) and share_links.looks_like_a_web_page(r.content, r.headers.get("content-type")):
+            raise RuntimeError(share_links.page_instead_of_file(link))
         return r.content, r.headers.get("content-type")
 
     async def fetch(self) -> FetchResult:
@@ -63,5 +78,6 @@ class HttpSource:
         fmt = self.settings.orders_format
         if fmt == "auto":
             fmt = detect_format(ctype, self.settings.orders_api_url, body)
-        rows = await asyncio.to_thread(parse, body, fmt, self.settings.orders_sheet or None)
-        return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)")
+        rows = await asyncio.to_thread(parse_explained, body, fmt, self.settings.orders_sheet or None,
+                                       self.settings.orders_format == "auto", ctype, matched_columns(self.settings))
+        return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)", raw=body, suffix=fmt)

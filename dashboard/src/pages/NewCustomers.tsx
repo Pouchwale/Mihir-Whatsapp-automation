@@ -28,7 +28,7 @@ export default function NewCustomers() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-3">
         <div>
-          <h1 className="text-xl font-semibold">New customers</h1>
+          <h1 className="page-title">New customers</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
             Numbers that finished the workflow for new numbers, with what they told it. They are not in your customer
             Excel yet, so they cannot see any orders; the bot welcomes them back instead of asking them to sign up again.

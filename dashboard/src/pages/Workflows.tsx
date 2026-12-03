@@ -92,7 +92,7 @@ export default function Workflows() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Workflows</h1>
+          <h1 className="page-title">Workflows</h1>
           <p className="text-sm text-slate-500">
             Conversations you draw, running next to the order-status bot. Publish one to try it on your test
             numbers, then switch it on for everyone.

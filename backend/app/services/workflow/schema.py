@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from .. import menus
+from ...columns import keys_of
 
 LANGS = ("en", "hi", "gu")
 SCHEMA_VERSION = 1
@@ -72,7 +73,7 @@ FILE_ANSWERS = ("image", "document", "video", "audio")
 DATA_SOURCES = ("orders", "customer")
 DATA_FINDS = ("all", "so", "po", "fg")
 DATA_FIELDS: dict[str, tuple[str, ...]] = {
-    "orders": ("so_no", "po_no", "fg_item_code", "fg_description", "real_status", "customer_name"),
+    "orders": ("so_no", "po_no", "fg_item_code", "fg_description", "real_status", "customer_name", "customer_code"),
     "customer": ("customer_code", "customer_name"),
 }
 # Fields that identify one row. A title taken from anything else can repeat, and two rows a customer
@@ -421,8 +422,15 @@ def describe_triggers(doc: dict) -> list[str]:
 
 
 def data_fields(source: str) -> tuple[str, ...]:
-    """The fields a workflow may read from a source - never connection_status."""
-    return DATA_FIELDS.get(source if source in DATA_SOURCES else "orders", ())
+    """The fields a workflow may read from a source: the bot's own (never connection_status), then the
+    columns the owner added on the Data sources page. A column they remove stops being readable here,
+    so a workflow still naming it is caught before it is published."""
+    from ...config import get_settings  # lazy: schema stays importable without settings
+
+    src = source if source in DATA_SOURCES else "orders"
+    s = get_settings()
+    added = keys_of(s.orders_custom_columns if src == "orders" else s.customers_custom_columns)
+    return DATA_FIELDS.get(src, ()) + tuple(k for k in added if k not in DATA_FIELDS.get(src, ()))
 
 
 def data_vars(node: dict) -> list[str]:

@@ -344,8 +344,8 @@ function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDr
           target: e.to,
           type: "smoothstep",
           selected: chosen.has(e.id),
-          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "#94a3b8" },
-          style: { stroke: "#94a3b8", strokeWidth: 1.5 },
+          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "#4A4A4A" },
+          style: { stroke: "#4A4A4A", strokeWidth: 1.5 },
           pathOptions: { borderRadius: 14 },
         } as Edge;
       });
@@ -486,7 +486,7 @@ function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDr
         maxZoom={1.75}
         proOptions={{ hideAttribution: false }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1.3} color="#cbd5e1" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.3} color="#C9C9C4" />
         {/* No fit button here: the toolbar's Fit keeps a readable-zoom floor, React Flow's own does not. */}
         <Controls showInteractive={false} showFitView={false} position="bottom-left" />
         <MiniMap
