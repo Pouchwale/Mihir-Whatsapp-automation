@@ -54,6 +54,14 @@ data never leave the server, and there is a test that proves it.
 Runs locally with no WATI account and no production data — WhatsApp is simulated and sample data is
 loaded automatically.
 
+**Easiest on Windows: double-click `run.bat`.** It finds Python 3.12, builds and repairs `backend\.venv`,
+installs the libraries (again whenever `requirements.txt` changes), creates `backend\.env` if missing,
+picks a free port if 8000 is taken, and opens the dashboard when the server is ready. It listens on this
+computer only. Options: `run.bat --dev` (auto-reload), `--build` (rebuild the dashboard), `--port 8080`,
+`--lan` (let other computers on your network open it). Close the window to stop it.
+
+By hand:
+
 ```powershell
 cd backend
 python -m venv .venv

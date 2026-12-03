@@ -1,14 +1,59 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM DEVELOPMENT launcher: auto-reload, binds to this machine, WhatsApp simulated
-REM while WATI_TOKEN is empty. Do NOT use this on the server.
+REM  PouchWale Order Status Bot - LOCAL launcher. Double-click to start.
 REM
-REM Production: see README section 6, then
-REM   backend\scripts\install_windows_task.ps1   (Windows, starts at boot)
-REM   backend\scripts\order-status-bot.service   (Linux, systemd)
-REM Both run a single worker with no reload, which is what the message queue and
-REM the scheduled imports require.
+REM  First run sets everything up by itself (takes a few minutes, needs internet):
+REM    * finds Python 3.12 (3.11 / 3.13 also work) and builds backend\.venv
+REM    * installs the libraries, and again whenever requirements.txt changes
+REM    * creates backend\.env from .env.example if there is none
+REM  Every run: picks a free port, starts the server on THIS computer only, and opens
+REM  the dashboard in your browser as soon as it answers.
+REM
+REM  Close this window (or press Ctrl+C) to stop the server.
+REM  Not for the live server: Render / the scripts in backend\scripts do that.
 REM ---------------------------------------------------------------------------
-echo Starting WhatsApp Order Status Bot in DEVELOPMENT mode (http://localhost:8000)...
-backend\.venv\Scripts\python.exe start.py
+setlocal
+cd /d "%~dp0"
+title PouchWale Order Bot (local)
+
+set "VENV_PY=backend\.venv\Scripts\python.exe"
+
+REM A working environment already? (a copy made on another PC points at a Python that is not here)
+if exist "%VENV_PY%" (
+    "%VENV_PY%" -c "import sys" >nul 2>&1 && goto :run
+    echo The Python environment in backend\.venv was made on another computer - rebuilding it.
+)
+
+echo Looking for Python 3.12 ...
+set "SYS_PY="
+for %%V in (3.12 3.13 3.11) do (
+    if not defined SYS_PY (
+        py -%%V -c "import sys" >nul 2>&1 && set "SYS_PY=py -%%V"
+    )
+)
+if not defined SYS_PY (
+    python -c "import sys; raise SystemExit(0 if (3,11) <= sys.version_info[:2] <= (3,13) else 1)" >nul 2>&1 && set "SYS_PY=python"
+)
+if not defined SYS_PY (
+    echo.
+    echo  Python 3.12 was not found.
+    echo  Install it from https://www.python.org/downloads/release/python-31210/
+    echo  ^(tick "Add python.exe to PATH"^), then double-click this file again.
+    echo.
+    pause
+    exit /b 1
+)
+
+echo Creating the Python environment with %SYS_PY% ...
+%SYS_PY% -m venv --clear backend\.venv
+if errorlevel 1 (
+    echo Could not create backend\.venv - see the message above.
+    pause
+    exit /b 1
+)
+
+:run
+"%VENV_PY%" start.py %*
+echo.
+echo The server has stopped.
 pause
