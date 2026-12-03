@@ -14,3 +14,10 @@ backend/tests/_generated/
 backend/fixtures/~$*
 # Your own data for live testing (real phone numbers, real orders). Never committed.
 backend/local/
+
+# Moving to another PC: these hold passwords and keys, never commit them
+transfer-bundle-*.zip
+transfer-bundle-*.zip.imported
+.bundle-*.db
+backend/before-import-*/
+__pycache__/

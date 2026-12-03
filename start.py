@@ -12,6 +12,7 @@ actually answers. Ctrl+C or closing the window stops it.
   run.bat --lan      let other computers on your network open it too (asks nothing; be careful)
   run.bat --port N   use port N
   run.bat --build    rebuild the dashboard first (after changing dashboard/src; needs Node.js)
+  run.bat --export   pack settings + data + keys into a zip, for moving to another PC
   run.bat --no-browser
 """
 from __future__ import annotations
@@ -123,7 +124,24 @@ def pick_port(wanted: int | None, host: str) -> int:
     sys.exit("No free port between 8000 and 8010. Close another server, or choose one: run.bat --port 9000")
 
 
-def wait_and_open(url: str, proc: subprocess.Popen, open_browser: bool) -> None:
+def lan_addresses() -> list[str]:
+    """This PC's addresses on the local network (what other computers type)."""
+    found: set[str] = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # no packet is sent; it only picks the outgoing interface
+            found.add(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(a for a in found if not a.startswith(("127.", "169.254.")))
+
+
+def wait_and_open(url: str, proc: subprocess.Popen, open_browser: bool, lan_port: int | None = None) -> None:
     deadline = time.time() + 90
     while time.time() < deadline and proc.poll() is None:
         try:
@@ -132,6 +150,9 @@ def wait_and_open(url: str, proc: subprocess.Popen, open_browser: bool) -> None:
                     say("")
                     say("=" * 66)
                     say(f"  READY:  {url}/admin/")
+                    if lan_port:
+                        for ip in lan_addresses():
+                            say(f"  Other computers on this network: http://{ip}:{lan_port}/admin/")
                     say("  First time? The page asks you to create the owner account with")
                     say("  the ADMIN_KEY from backend\\.env.")
                     say("  In development mode the admins' sign-in codes are printed in")
@@ -147,6 +168,106 @@ def wait_and_open(url: str, proc: subprocess.Popen, open_browser: bool) -> None:
         time.sleep(0.5)
 
 
+# ---------------- moving to another PC ----------------
+# Your settings, data and keys are NOT on GitHub (on purpose). export_for_new_pc.bat packs them into
+# one zip; put that zip in the project folder on the other PC and double-click run.bat.
+BUNDLE_FILES = (".env", "order_bot.db", ".secret_key")
+
+
+def _sqlite_path() -> Path | None:
+    """Where the local SQLite database is, per backend/.env (None when it is MySQL / PostgreSQL)."""
+    url = ""
+    env = BACKEND / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip().startswith("DATABASE_URL="):
+                url = line.split("=", 1)[1].strip().strip('"').strip("'")
+    url = url or "sqlite+aiosqlite:///./order_bot.db"
+    if not url.startswith("sqlite"):
+        return None
+    raw = url.split(":///", 1)[1]
+    path = Path(raw)
+    return path if path.is_absolute() else (BACKEND / raw).resolve()
+
+
+def export_bundle() -> None:
+    import sqlite3
+    import zipfile
+
+    say("")
+    say("Packing your settings, data and keys for another PC ...")
+    stamp = time.strftime("%Y%m%d-%H%M")
+    out = ROOT / f"transfer-bundle-{stamp}.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in (".env", ".secret_key"):
+            f = BACKEND / name
+            if f.exists():
+                z.write(f, name)
+                step(f"added backend\\{name}")
+        db = _sqlite_path()
+        if db is None:
+            step("database: MySQL / PostgreSQL (a server) - nothing to copy, the other PC connects to it")
+        elif db.exists():
+            tmp = ROOT / f".bundle-{stamp}.db"
+            src, dst = sqlite3.connect(db), sqlite3.connect(tmp)
+            src.backup(dst)  # a consistent copy, even while the bot is running
+            dst.close()
+            src.close()
+            z.write(tmp, "order_bot.db")
+            tmp.unlink()
+            step(f"added the database ({db.stat().st_size // 1024} KB)")
+        else:
+            step("database: none yet - the other PC starts with sample data")
+    say("")
+    say("=" * 66)
+    say(f"  Saved: {out}")
+    say("  It holds your PASSWORDS and KEYS. Move it by USB stick or a private")
+    say("  drive - never email it, never put it on GitHub. Delete it when done.")
+    say("  On the other PC: put it in the project folder, double-click run.bat.")
+    say("=" * 66)
+
+
+def import_bundle() -> None:
+    """A transfer-bundle-*.zip in the project folder: offer to bring it in (once)."""
+    import zipfile
+
+    bundles = sorted(ROOT.glob("transfer-bundle-*.zip"))
+    if not bundles:
+        return
+    z_path = bundles[-1]
+    has_data = (BACKEND / ".env").exists() or (BACKEND / "order_bot.db").exists()
+    say("")
+    say(f"Found {z_path.name} (settings and data from another PC).")
+    if has_data:
+        say("This PC already has settings / data. They will be moved to backend\\before-import-... first.")
+    try:
+        answer = input("Import it now? [Y/n] ").strip().lower()
+    except EOFError:
+        answer = "y" if not has_data else "n"
+    if answer not in ("", "y", "yes"):
+        step("bundle: skipped (it stays in the folder; delete it if you do not need it)")
+        return
+    keep = BACKEND / f"before-import-{time.strftime('%Y%m%d-%H%M%S')}"
+    with zipfile.ZipFile(z_path) as z:
+        names = [n for n in z.namelist() if n in BUNDLE_FILES]
+        if not names:
+            step("bundle: it holds none of the expected files - skipped")
+            return
+        for name in names:
+            target = BACKEND / name
+            for extra in ("", "-wal", "-shm") if name.endswith(".db") else ("",):
+                old = Path(str(target) + extra)
+                if old.exists():
+                    keep.mkdir(exist_ok=True)
+                    shutil.move(str(old), keep / old.name)
+            with z.open(name) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            step(f"bundle: imported backend\\{name}")
+    done = z_path.with_suffix(".zip.imported")
+    z_path.rename(done)
+    step(f"bundle: done - {done.name} still holds your keys; delete it once the bot works here")
+
+
 def main() -> None:
     args = sys.argv[1:]
     dev, lan, no_browser = "--dev" in args, "--lan" in args, "--no-browser" in args or os.environ.get("NO_BROWSER") == "1"
@@ -157,10 +278,15 @@ def main() -> None:
         except (IndexError, ValueError):
             sys.exit("Use it like this: run.bat --port 8080")
 
+    if "--export" in args:
+        export_bundle()
+        return
+
     say("")
     say("PouchWale Order Status Bot - starting on this computer")
     check_python()
     ensure_libraries()
+    import_bundle()
     ensure_env()
     ensure_dashboard("--build" in args)
     host = "0.0.0.0" if lan else "127.0.0.1"
@@ -170,13 +296,13 @@ def main() -> None:
     else:
         step(f"port: {port}")
     if lan:
-        step("LAN mode: other computers on your network can open it - only on a network you trust")
+        step("LAN mode: computers on this network can open it (not the internet, not WhatsApp)")
 
     cmd = [sys.executable, "-m", "uvicorn", "app.main:app", "--host", host, "--port", str(port)]
     if dev:
         cmd += ["--reload", "--reload-dir", "app"]
     proc = subprocess.Popen(cmd, cwd=BACKEND)
-    threading.Thread(target=wait_and_open, args=(f"http://127.0.0.1:{port}", proc, not no_browser), daemon=True).start()
+    threading.Thread(target=wait_and_open, args=(f"http://127.0.0.1:{port}", proc, not no_browser, port if lan else None), daemon=True).start()
     try:
         code = proc.wait()
     except KeyboardInterrupt:

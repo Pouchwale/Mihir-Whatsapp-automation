@@ -60,6 +60,9 @@ picks a free port if 8000 is taken, and opens the dashboard when the server is r
 computer only. Options: `run.bat --dev` (auto-reload), `--build` (rebuild the dashboard), `--port 8080`,
 `--lan` (let other computers on your network open it). Close the window to stop it.
 
+Another PC, or opening it from other computers by IP address: **[docs/run-on-another-pc.md](docs/run-on-another-pc.md)**
+(`export_for_new_pc.bat` packs your settings and data; `run_lan.bat` opens it to your local network).
+
 By hand:
 
 ```powershell
