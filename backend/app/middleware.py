@@ -62,10 +62,10 @@ _BODY_MAX = 16 * 1024
 def _category(path: str) -> str:
     p = path.removeprefix("/admin/api/").removeprefix("/agent/api/")
     first = p.split("/", 1)[0]
-    return {"connections": "settings", "settings": "settings", "templates": "settings", "wa-templates": "settings",
+    return {"connections": "settings", "settings": "settings", "templates": "settings", "wa-templates": "chat",
             "workflows": "bot", "bot": "bot", "team": "people", "users": "people", "handovers": "chat",
             "sessions": "chat", "inbox": "chat", "import-customers": "data", "refresh-orders": "data",
-            "backups": "data", "alerts": "settings", "simulate": "bot"}.get(first, "api")
+            "backups": "data", "test-data": "data", "alerts": "settings", "simulate": "bot"}.get(first, "api")
 
 
 class AuditTrail:

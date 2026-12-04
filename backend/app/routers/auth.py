@@ -1,7 +1,7 @@
 """Sign-in, sign-out, passwords, step-up approvals, and the people who may use the dashboard.
 
   /admin/api/auth/*    public where it has to be (state, setup, login, code), otherwise signed in
-  /admin/api/users/*   admins manage agents; only the owner adds or changes owners and admins
+  /admin/api/users/*   only the owner adds or changes owners and admins (employees work in WATI)
 """
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..db import get_db
-from ..models import ROLES, TeamMember, User, utcnow
+from ..models import ROLES, User, utcnow
 from ..security import bind_actor, has_users, require_admin, require_staff, require_stepup, stepup_required
-from ..services import activity, alerts, auth, team
+from ..services import activity, alerts, auth
 from ..utils.phone import normalize_phone
 
 router = APIRouter(prefix="/admin/api/auth")
@@ -230,7 +230,7 @@ async def list_users(user: User | None = Depends(require_admin), db: AsyncSessio
 
 
 class UserIn(BaseModel):
-    role: str = "agent"
+    role: str = "admin"
     name: str
     username: str
     phone: str = ""
@@ -239,10 +239,14 @@ class UserIn(BaseModel):
     active: bool = True
 
 
+NO_EMPLOYEES = ("Employees no longer sign in here - they reply to customers in the WATI dashboard. "
+                "Add them to your team in WATI, and under Live sessions -> Your team so workflows can hand chats to them.")
+
+
 async def _guard_role_change(user: User | None, role: str, request: Request) -> None:
-    """Agents: any admin. Owners and admins: only the owner, and only with password + code."""
+    """Owners and admins: only the owner, and only with password + code. Employee accounts are gone."""
     if role == "agent":
-        return
+        raise HTTPException(400, NO_EMPLOYEES)
     if user is not None and user.role != "owner":
         raise HTTPException(403, "Only the owner can add or change owners and admins.")
     if user is not None and not auth.use_stepup(request.headers.get("x-stepup-token", ""), user.id, "change_admin"):
@@ -256,7 +260,7 @@ async def create_user(body: UserIn, request: Request, user: User | None = Depend
         raise HTTPException(400, f"Role must be one of {', '.join(ROLES)}.")
     await _guard_role_change(user, body.role, request)
     values = _clean_person(name=body.name, username=body.username, phone=body.phone, email=body.email, role=body.role,
-                           need_phone=body.role != "agent")
+                           need_phone=True)
     if await db.scalar(select(User).where(User.username == values["username"])):
         raise HTTPException(409, "That user ID is taken.")
     if values["phone"] and await db.scalar(select(User).where(User.phone == values["phone"])):
@@ -264,22 +268,13 @@ async def create_user(body: UserIn, request: Request, user: User | None = Depend
     problem = auth.password_problem(body.password, name=values["name"], username=values["username"])
     if problem:
         raise HTTPException(400, "Starting password: " + problem)
-    member_id = None
-    if body.role == "agent":  # an agent is someone a chat can be handed to
-        existing = await db.scalar(select(TeamMember).where(TeamMember.name == values["name"]))
-        try:
-            member = existing or await team.save(db, None, {"name": values["name"], "note": "dashboard employee"})
-        except team.TeamError as e:
-            raise HTTPException(400, str(e)) from None
-        member_id = member.id
-    row = User(**values, role=body.role, password_hash=auth.hash_password(body.password), team_member_id=member_id,
+    row = User(**values, role=body.role, password_hash=auth.hash_password(body.password),
                active=body.active, must_change_password=True, password_changed_at=utcnow())
     db.add(row)
     await db.flush()
     await activity.record("people", "user_created", target=row.username, detail=auth.to_dict(row))
-    if body.role != "agent":
-        await alerts.notify(f"New {body.role} account: {row.name}", f"Created by {activity.current.get().name}.",
-                            level="warning", topic="security")
+    await alerts.notify(f"New {body.role} account: {row.name}", f"Created by {activity.current.get().name}.",
+                        level="warning", topic="security")
     return auth.to_dict(row)
 
 
@@ -300,7 +295,9 @@ async def edit_user(user_id: int, body: UserEdit, request: Request, user: User |
     if row is None:
         raise HTTPException(404, "No such person.")
     before = auth.to_dict(row)
-    if row.role != "agent" or (body.role and body.role != "agent"):
+    if body.role == "agent":
+        raise HTTPException(400, NO_EMPLOYEES)
+    if row.role != "agent" or body.role:  # an old employee account may still be switched off or removed
         await _guard_role_change(user, body.role or row.role, request)
     if body.role and body.role not in ROLES:
         raise HTTPException(400, f"Role must be one of {', '.join(ROLES)}.")

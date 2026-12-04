@@ -32,7 +32,7 @@ export default function Data() {
               )}
               <th className="th">Found in PPC</th><th className="th">Imported</th></tr></thead>
             <tbody>{customers.data.map((c) => (
-              <tr key={c.phone}><td className="td font-mono">{c.phone}</td><td className="td">{c.code || "—"}</td><td className="td font-mono text-xs">{c.name ? `"${c.name}"` : "—"}</td><td className="td font-mono text-xs">{c.raw_contact}</td>
+              <tr key={c.phone}><td className="td font-mono">{c.phone}{c.is_test && <span className="badge bg-pw-yellow text-ink ml-1">test</span>}</td><td className="td">{c.code || "—"}</td><td className="td font-mono text-xs">{c.name ? `"${c.name}"` : "—"}</td><td className="td font-mono text-xs">{c.raw_contact}</td>
                 {Object.values(c.extra ?? {}).map((v, j) => (
                   <td key={j} className="td text-xs align-top"><Values text={v} /></td>
                 ))}
@@ -50,7 +50,7 @@ export default function Data() {
               {Object.keys(orders.data[0].extra ?? {}).map((k) => <th key={k} className="th">{k}</th>)}
               <th className="th">Fetched</th></tr></thead>
             <tbody>{orders.data.map((o) => (
-              <tr key={o.id}><td className="td font-mono">{o.so_no || "—"}</td><td className="td font-mono text-xs">{o.po_no}</td><td className="td font-mono text-xs">{o.fg_item_code}</td><td className="td text-xs">{o.fg_description}</td>
+              <tr key={o.id}><td className="td font-mono">{o.so_no || "—"}{o.is_test && <span className="badge bg-pw-yellow text-ink ml-1">test</span>}</td><td className="td font-mono text-xs">{o.po_no}</td><td className="td font-mono text-xs">{o.fg_item_code}</td><td className="td text-xs">{o.fg_description}</td>
                 <td className="td font-mono text-xs">{o.customer_name ? `"${o.customer_name}"` : "—"}</td><td className="td font-mono text-xs">{o.customer_code}</td>
                 <td className="td">{o.real_status}</td><td className="td text-xs text-slate-400">{o.connection_status}</td>
                 {Object.values(o.extra ?? {}).map((v, j) => <td key={j} className="td text-xs">{v || "—"}</td>)}

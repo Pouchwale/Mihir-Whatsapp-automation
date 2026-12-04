@@ -2,7 +2,7 @@
 
   owner / admin   phone number (or user ID) + password + a one-time code sent to their WhatsApp
                   (email when WhatsApp cannot deliver it)
-  agent           user ID + password; sees only the Employee inbox
+  agent           old employee accounts - can no longer sign in (employees work in WATI)
 
 Passwords are stored as scrypt hashes, session tokens and one-time codes as SHA-256 hashes: a copy of
 the database lets nobody sign in. Wrong passwords or codes lock the account for a while and email
@@ -281,10 +281,14 @@ async def login(db, login_name: str, password: str, device_id: str = "") -> Logi
     if not verify_password(password or "", user.password_hash):
         await _fail(db, user, "wrong password")
         raise AuthError("Wrong user ID / phone number or password.")
-    if is_admin(user):
-        cid, where = await start_challenge(db, user, "login")
-        return LoginResult(challenge_id=cid, sent_to=where, user=user)
-    return LoginResult(token=await _open_session(db, user, device_id), user=user)
+    if not is_admin(user):
+        # Employees handle customers in WATI's own dashboard; this site has no employee sign-in.
+        await activity.record("auth", "sign_in_failed", target=user.username, ok=False,
+                              detail={"why": "employee sign-in is switched off"})
+        raise AuthError("Employees reply to customers in the WATI dashboard. This site is for owners and "
+                        "admins only.", 403)
+    cid, where = await start_challenge(db, user, "login")
+    return LoginResult(challenge_id=cid, sent_to=where, user=user)
 
 
 async def finish_login(db, challenge_id: str, code: str, device_id: str = "") -> LoginResult:
@@ -329,7 +333,7 @@ async def session_user(db, token: str) -> User | None:
         row.revoked = True
         return None
     user = await db.get(User, row.user_id)
-    if user is None or not user.active:
+    if user is None or not user.active or not is_admin(user):  # an old employee session ends here
         row.revoked = True
         return None
     if (now - row.last_seen_at).total_seconds() > 30:

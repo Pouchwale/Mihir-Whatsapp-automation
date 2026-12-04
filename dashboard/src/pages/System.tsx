@@ -94,14 +94,168 @@ function SettingsForm({ title, specs, children }: { title: string; specs: Spec[]
 }
 
 // ---------------- alert emails ----------------
+type Method = "gmail" | "brevo" | "resend" | "smtp";
+const METHODS: { key: Method; title: string; blurb: string }[] = [
+  { key: "gmail", title: "Gmail / Google Workspace", blurb: "Your Gmail address and an app password. Free." },
+  { key: "brevo", title: "Brevo", blurb: "Free 300 emails a day. Works on Render's free plan." },
+  { key: "resend", title: "Resend", blurb: "Free 3,000 a month. Needs your own domain." },
+  { key: "smtp", title: "Other mail server", blurb: "Your host's SMTP server." },
+];
+const GMAIL_HOSTS = ["smtp.gmail.com", "smtp.googlemail.com"];
+
+/** Email in three steps: pick the service, fill the two or three boxes it needs, send a test. */
+function EmailSetup({ onTested }: { onTested: () => void }) {
+  const [fields, setFields] = useState<Record<string, ConnField> | null>(null);
+  const [method, setMethod] = useState<Method | null>(null);
+  const [v, setV] = useState<Record<string, string>>({});
+  const [secret, setSecret] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [testTo, setTestTo] = useState("");
+  const [test, setTest] = useState<{ ok: boolean; detail: string } | null>(null);
+
+  const load = () => api.connections().then((c) => {
+    const f = c.fields;
+    setFields(f);
+    const val = (k: string) => String(f[k]?.value ?? "");
+    const provider = val("mail_provider");
+    const now: Method | null = provider === "smtp" ? (GMAIL_HOSTS.includes(val("smtp_host").toLowerCase()) ? "gmail" : "smtp")
+      : provider === "brevo" || provider === "resend" ? provider : null;
+    setMethod((m) => m ?? now ?? "gmail");
+    setV({ mail_from: val("mail_from"), mail_from_name: val("mail_from_name"), smtp_host: val("smtp_host"),
+      smtp_port: val("smtp_port") || "587", smtp_user: val("smtp_user"), smtp_security: val("smtp_security") || "starttls" });
+    setTestTo((t) => t || val("mail_from"));
+  });
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!fields || !method) return <div className="card text-slate-600">Loading…</div>;
+
+  const val = (k: string) => String(fields[k]?.value ?? "");
+  const provider = val("mail_provider");
+  const current = provider === "none" || !provider ? "not set up"
+    : provider === "smtp" && GMAIL_HOSTS.includes(val("smtp_host").toLowerCase()) ? `Gmail, as ${val("mail_from")}`
+      : `${provider === "smtp" ? "mail server " + val("smtp_host") : provider}, from ${val("mail_from") || "?"}`;
+  const secretKey = method === "brevo" || method === "resend" ? "mail_api_key" : "smtp_password";
+  const secretSet = !!fields[secretKey]?.is_set && (method === "gmail" ? provider === "smtp" : true);
+  const set = (k: string, x: string) => setV({ ...v, [k]: x });
+
+  const save = async () => {
+    setBusy(true); setSaved(null); setErrors({}); setTest(null);
+    const values: Record<string, unknown> = { mail_from: v.mail_from.trim(), mail_from_name: v.mail_from_name.trim() || "PouchWale Order Bot" };
+    if (method === "gmail") Object.assign(values, { mail_provider: "smtp", smtp_host: "smtp.gmail.com", smtp_port: 587, smtp_security: "starttls", smtp_user: v.mail_from.trim() });
+    else if (method === "smtp") Object.assign(values, { mail_provider: "smtp", smtp_host: v.smtp_host.trim(), smtp_port: Number(v.smtp_port) || 587, smtp_security: v.smtp_security, smtp_user: v.smtp_user.trim() });
+    else values.mail_provider = method;
+    if (secret !== null) values[secretKey] = method === "gmail" ? secret.replace(/\s+/g, "") : secret;
+    try {
+      const r = await api.saveConnections(values);
+      if (r.ok) { setSaved("Saved. Now send yourself a test below."); setSecret(null); await load(); }
+      else setErrors(r.errors);
+    } catch (e) { setSaved((e as Error).message); } finally { setBusy(false); }
+  };
+  const sendTest = async () => {
+    setBusy(true); setTest(null);
+    try { setTest(await system.testEmail(testTo.trim())); } catch (e) { setTest({ ok: false, detail: (e as Error).message }); }
+    finally { setBusy(false); onTested(); }
+  };
+  const err = (k: string) => errors[k] && <div className="text-xs font-bold text-rose-700 mt-1">{errors[k]}</div>;
+
+  return (
+    <div className="card space-y-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="font-display font-black uppercase text-xl leading-none">How alert emails are sent</div>
+        <div className="text-sm font-bold">Now: <span className={provider && provider !== "none" ? "text-green-800" : "text-orange-800"}>{current}</span></div>
+      </div>
+
+      <div>
+        <div className="text-xs font-extrabold uppercase tracking-[0.04em] mb-2">1. Choose the email service</div>
+        <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-2">
+          {METHODS.map((m) => (
+            <button key={m.key} type="button" onClick={() => { setMethod(m.key); setSecret(null); setSaved(null); setTest(null); }}
+              className={`text-left rounded-xl border-2 border-ink px-3 py-2 ${method === m.key ? "bg-pw-yellow shadow-card" : "bg-white hover:bg-slate-50"}`}>
+              <div className="font-extrabold text-sm">{m.title}</div>
+              <div className="text-xs font-semibold text-slate-600">{m.blurb}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <div className="text-xs font-extrabold uppercase tracking-[0.04em]">2. Fill in {method === "gmail" ? "your Gmail details" : "the details"}</div>
+        {method === "gmail" && (
+          <ol className="list-decimal pl-5 text-sm font-semibold text-slate-700 space-y-0.5">
+            <li>Open <a className="underline" href="https://myaccount.google.com/signinoptions/twosv" target="_blank" rel="noreferrer">2-Step Verification</a> for the Gmail account and turn it on (once).</li>
+            <li>Open <a className="underline" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">App passwords</a>, type a name such as <b>Order bot</b>, press Create.</li>
+            <li>Copy the 16 letters Google shows and paste them below. Your normal Gmail password does not work here.</li>
+          </ol>
+        )}
+        {method === "brevo" && <p className="text-sm font-semibold text-slate-700">In Brevo: Settings &rarr; SMTP &amp; API &rarr; API keys &rarr; Generate. The From address must be a sender you verified in Brevo (Senders &amp; IP).</p>}
+        {method === "resend" && <p className="text-sm font-semibold text-slate-700">In Resend: verify your domain, then API Keys &rarr; Create. The From address must be on that domain.</p>}
+        <div className="grid md:grid-cols-2 gap-4">
+          <div>
+            <Label>{method === "gmail" ? "Gmail address" : "From address"}</Label>
+            <input className="input w-full" type="email" placeholder={method === "gmail" ? "you@gmail.com or you@pouchwale.com" : "alerts@pouchwale.com"}
+              value={v.mail_from} onChange={(e) => set("mail_from", e.target.value)} />
+            {err("mail_from")}
+          </div>
+          <div>
+            <Label>Name shown as the sender</Label>
+            <input className="input w-full" placeholder="PouchWale Order Bot" value={v.mail_from_name} onChange={(e) => set("mail_from_name", e.target.value)} />
+          </div>
+          {method === "smtp" && (
+            <>
+              <div><Label>Mail server</Label><input className="input w-full" placeholder="mail.yourhost.com" value={v.smtp_host} onChange={(e) => set("smtp_host", e.target.value)} />{err("smtp_host")}</div>
+              <div className="flex gap-3">
+                <div><Label>Port</Label><input className="input w-24" type="number" value={v.smtp_port} onChange={(e) => set("smtp_port", e.target.value)} /></div>
+                <div className="flex-1"><Label>Security</Label>
+                  <select className="input w-full" value={v.smtp_security} onChange={(e) => set("smtp_security", e.target.value)}>
+                    <option value="starttls">STARTTLS (port 587)</option><option value="ssl">SSL (port 465)</option><option value="none">none</option>
+                  </select></div>
+              </div>
+              <div><Label>User name</Label><input className="input w-full" value={v.smtp_user} onChange={(e) => set("smtp_user", e.target.value)} /></div>
+            </>
+          )}
+          <div className={method === "smtp" ? "" : "md:col-span-2"}>
+            <Label>{method === "gmail" ? "App password (16 letters)" : method === "smtp" ? "Password" : "API key"}</Label>
+            <Secret field={secretSet ? fields[secretKey] : { ...fields[secretKey], is_set: false }} value={secret} onChange={setSecret}
+              placeholder={method === "gmail" ? "abcd efgh ijkl mnop" : ""} />
+            {err(secretKey)}
+          </div>
+        </div>
+        {method === "gmail" && (
+          <p className="text-xs font-semibold text-slate-600">
+            Gmail sends through smtp.gmail.com (port 587) - filled in for you. Note: Render's <b>free</b> plan blocks email ports, so
+            Gmail works on this PC and on a paid Render plan; on the free plan use Brevo.
+          </p>
+        )}
+        <div className="flex items-center gap-3">
+          <button className="btn-primary" disabled={busy || !v.mail_from.trim() || (!secretSet && !secret)} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+          {saved && <span className="text-sm font-bold">{saved}</span>}
+        </div>
+      </div>
+
+      <div className="border-t-2 border-slate-200 pt-4 space-y-2">
+        <div className="text-xs font-extrabold uppercase tracking-[0.04em]">3. Send yourself a test</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input className="input w-72" type="email" placeholder="your email address" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
+          <button className="btn-ghost" disabled={busy || !testTo.trim() || !provider || provider === "none"} onClick={sendTest}><Send className="w-4 h-4" /> Send test</button>
+        </div>
+        {test && (
+          <div className={`rounded-lg border-2 px-3 py-2 text-sm font-bold flex gap-2 ${test.ok ? "border-green-700 bg-green-50 text-green-800" : "border-rose-700 bg-rose-50 text-rose-800"}`}>
+            {test.ok ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <XCircle className="w-4 h-4 shrink-0 mt-0.5" />}
+            <span>{test.ok ? `${test.detail} Check the inbox (and the spam folder).` : test.detail}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Alerts() {
   const topics = usePoll(() => system.topics(), 0);
   const list = usePoll(() => system.recipients(), 0);
   const sent = usePoll(() => system.sentEmails(), 20000);
   const [draft, setDraft] = useState<{ email: string; name: string; topics: string[] }>({ email: "", name: "", topics: [] });
   const [err, setErr] = useState<string | null>(null);
-  const [testTo, setTestTo] = useState("");
-  const [testMsg, setTestMsg] = useState<string | null>(null);
   const act = async (fn: () => Promise<unknown>) => {
     setErr(null);
     try { await fn(); list.reload(); } catch (e) { setErr((e as Error).message); }
@@ -113,27 +267,7 @@ function Alerts() {
   const allTopics = topics.data || [];
   return (
     <>
-      <SettingsForm title="How emails are sent" specs={[
-        { key: "mail_provider", label: "Email service", kind: "choice", labels: { none: "not set up", brevo: "Brevo (API)", resend: "Resend (API)", smtp: "SMTP server" },
-          hint: "Brevo / Resend send over HTTPS and work on Render. SMTP works with Google Workspace (app password) or your host's mail server." },
-        { key: "mail_from", label: "From address", hint: "e.g. alerts@pouchwale.com - must be verified with the email service" },
-        { key: "mail_from_name", label: "From name" },
-        { key: "mail_api_key", label: "API key (Brevo / Resend)", kind: "secret" },
-        { key: "smtp_host", label: "SMTP server" }, { key: "smtp_port", label: "SMTP port", kind: "number" },
-        { key: "smtp_user", label: "SMTP user" },
-        { key: "smtp_security", label: "SMTP security", kind: "choice", labels: { starttls: "STARTTLS (587)", ssl: "SSL (465)", none: "none" } },
-        { key: "smtp_password", label: "SMTP password", kind: "secret" },
-      ]}>
-        <div className="flex flex-wrap items-center gap-2 border-t-2 border-slate-200 pt-4">
-          <input className="input w-72" type="email" placeholder="send a test to…" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
-          <button className="btn-ghost" disabled={!testTo} onClick={async () => {
-            setTestMsg(null);
-            try { setTestMsg((await system.testEmail(testTo)).detail); } catch (e) { setTestMsg((e as Error).message); }
-            sent.reload();
-          }}><Send className="w-4 h-4" /> Send test</button>
-          {testMsg && <span className="text-sm font-bold">{testMsg}</span>}
-        </div>
-      </SettingsForm>
+      <EmailSetup onTested={sent.reload} />
 
       <div className="card space-y-4">
         <div className="font-display font-black uppercase text-xl leading-none">Who gets which alert</div>
@@ -198,7 +332,7 @@ function Security() {
     <>
       <SettingsForm title="Sign-in codes for owners and admins" specs={[
         { key: "otp_channel", label: "Send the code by", kind: "choice", labels: { whatsapp: "WhatsApp (email if WhatsApp fails)", email: "email only" } },
-        { key: "otp_template_name", label: "WhatsApp template name", hint: <>An approved <b>Authentication</b> template in WATI, e.g. <span className="font-mono">admin_login_code</span>. Its text: “{"{{1}}"} is your verification code.” Create it under WhatsApp templates, wait for Meta's approval.</> },
+        { key: "otp_template_name", label: "WhatsApp template name", hint: <>An approved <b>Authentication</b> template in WATI, e.g. <span className="font-mono">admin_login_code</span>. Its text: “{"{{1}}"} is your verification code.” Create it in WATI and wait for Meta's approval; it then shows under WhatsApp templates.</> },
         { key: "otp_template_param", label: "Template parameter holding the code", hint: "Usually 1" },
       ]} />
       <SettingsForm title="Lockout and sessions" specs={[

@@ -1,327 +1,305 @@
-import { useEffect, useState } from "react";
-import { api, WaTemplate, WaTemplateButton, WaTemplateHeader } from "../api";
-import MenuPreview from "../MenuPreview";
-import { Badge, Empty, ErrorBox, usePoll } from "../ui";
+import { useEffect, useMemo, useState } from "react";
+import { RefreshCw, Search, Send, Square, Users, X } from "lucide-react";
+import { api, system, type WaBroadcast, type WaTemplate } from "../api";
+import { Badge, Empty, ErrorBox, fmt, usePoll } from "../ui";
+import { CUSTOMER_FIELDS, TemplateBubble, TemplateValues, sampleValues } from "../waTemplateParts";
 
-const STATUS_TONE: Record<string, string> = {
-  APPROVED: "green", PENDING: "amber", REJECTED: "red", PAUSED: "amber", DISABLED: "red", UNKNOWN: "slate",
-};
+const CATEGORY_TONE: Record<string, string> = { UTILITY: "blue", MARKETING: "violet", AUTHENTICATION: "amber" };
+const STATE_TONE: Record<string, string> = { running: "blue", done: "green", stopped: "amber", interrupted: "red" };
 
-const STATUS_HELP: Record<string, string> = {
-  APPROVED: "Ready to send.",
-  PENDING: "With Meta for review. Nothing to do but wait.",
-  REJECTED: "Meta refused it. Fix the wording and create a new one.",
-  PAUSED: "Meta paused it because customers marked it as spam.",
-  DISABLED: "Meta disabled it. It cannot be sent.",
-};
-
-const CATEGORY_HELP: Record<string, string> = {
-  UTILITY: "Order and account updates the customer is expecting.",
-  MARKETING: "Offers, news, anything promotional.",
-  AUTHENTICATION: "One-time codes only.",
-};
-
+/** WATI's Meta-approved templates: see them, send one to a customer, or send one to many.
+ *  Templates are created and approved in WATI itself - this page deliberately cannot make them. */
 export default function WaTemplates() {
-  const { data, error, loading, reload } = usePoll(() => api.waTemplates(), 0);
-  const opts = usePoll(() => api.waTemplateLanguages(), 0);
-  const [name, setName] = useState("");
-  const [body, setBody] = useState("");
-  const [category, setCategory] = useState("UTILITY");
-  const [language, setLanguage] = useState("en");
-  const [header, setHeader] = useState<WaTemplateHeader>({ type: "TEXT", text: "", link: "" });
-  const [footer, setFooter] = useState("");
-  const [buttons, setButtons] = useState<WaTemplateButton[]>([]);
-  const [samples, setSamples] = useState<Record<string, string>>({});
-  const [problems, setProblems] = useState<string[]>([]);
-  const [preview, setPreview] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const cat = usePoll(() => api.waTemplates(refresh > 0), 0, [refresh]);
+  const [q, setQ] = useState("");
+  const [picked, setPicked] = useState<{ tpl: WaTemplate; mode: "one" | "many" } | null>(null);
+  const [lastBroadcast, setLastBroadcast] = useState(0);
+
+  const all = cat.data?.templates ?? [];
+  const approved = all.filter((t) => t.status === "APPROVED");
+  const others = all.length - approved.length;
+  const shown = approved.filter((t) => !q.trim() || `${t.name} ${t.body} ${t.category}`.toLowerCase().includes(q.trim().toLowerCase()));
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="page-title">WhatsApp templates</h1>
+          <p className="page-sub max-w-2xl">
+            Your Meta-approved templates from WATI. A template is the only message WhatsApp lets you send to a
+            customer who has not written in the last 24 hours. New templates are made and approved in WATI
+            (Broadcast &rarr; Template messages); they appear here once Meta approves them.
+          </p>
+        </div>
+        <button className="btn-ghost" disabled={cat.loading} onClick={() => setRefresh((n) => n + 1)}>
+          <RefreshCw className={`w-4 h-4 ${cat.loading ? "animate-spin" : ""}`} /> Refresh from WATI
+        </button>
+      </div>
+
+      <ErrorBox msg={cat.error} />
+      {cat.data && !cat.data.ok && (
+        <div className="card !py-3 text-sm font-semibold bg-orange-50">WATI did not list the templates: {cat.data.detail}</div>
+      )}
+      {cat.data?.simulated && <div className="card !py-3 text-sm font-semibold bg-pw-yellow">{cat.data.detail}</div>}
+
+      {picked && (
+        <SendPanel key={`${picked.tpl.name}-${picked.tpl.language}-${picked.mode}`} tpl={picked.tpl} mode={picked.mode}
+          onMode={(mode) => setPicked({ ...picked, mode })} onClose={() => setPicked(null)}
+          onStarted={() => setLastBroadcast((n) => n + 1)} />
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input className="input !pl-9 w-72" placeholder="Search templates…" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <span className="text-sm font-bold">{approved.length} approved</span>
+        {others > 0 && (
+          <span className="text-xs font-semibold text-slate-600">
+            {others} more in WATI are pending, rejected or paused - they show here once Meta approves them.
+          </span>
+        )}
+      </div>
+
+      {shown.length ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {shown.map((t) => (
+            <div key={`${t.id}-${t.name}-${t.language}`}
+              className={`card !p-4 flex flex-col gap-3 ${picked?.tpl === t ? "ring-4 ring-pw-pink" : ""}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-mono text-sm font-bold break-all">{t.name}</div>
+                  <div className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                    {t.language || "language not given"}
+                    {t.variables.length ? ` · ${t.variables.length} value${t.variables.length === 1 ? "" : "s"} to fill` : " · no values"}
+                  </div>
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  {t.category && <Badge tone={CATEGORY_TONE[t.category] || "slate"}>{t.category.toLowerCase()}</Badge>}
+                  {t.quality && t.quality !== "UNKNOWN" && <Badge tone={t.quality === "GREEN" || t.quality === "HIGH" ? "green" : "amber"}>{t.quality.toLowerCase()}</Badge>}
+                </div>
+              </div>
+              <TemplateBubble tpl={t} />
+              <div className="flex gap-2 mt-auto">
+                <button className="btn-ghost flex-1" onClick={() => { setPicked({ tpl: t, mode: "one" }); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                  <Send className="w-4 h-4" /> Send to one</button>
+                <button className="btn-primary flex-1" onClick={() => { setPicked({ tpl: t, mode: "many" }); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                  <Users className="w-4 h-4" /> Send to many</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        !cat.loading && cat.data?.ok && (
+          <Empty>{q ? "No approved template matches that search." : "No approved templates in WATI yet. Create one in WATI and wait for Meta's approval, then press Refresh."}</Empty>
+        )
+      )}
+
+      <Broadcasts reloadKey={lastBroadcast} />
+    </div>
+  );
+}
+
+// ---------------- sending ----------------
+function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
+  tpl: WaTemplate; mode: "one" | "many"; onMode: (m: "one" | "many") => void; onClose: () => void; onStarted: () => void;
+}) {
+  const [params, setParams] = useState<Record<string, string>>({});
+  const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const bot = usePoll(() => system.bot(), 0);
+  const people = usePoll(() => api.waRecipients(), 0);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [pasted, setPasted] = useState("");
+  const [find, setFind] = useState("");
 
-  const variables = [...new Set([...body.matchAll(/\{\{([A-Za-z0-9_]{1,40})\}\}/g)].map((m) => m[1]))];
-  const singleBraces = body.includes("{") && !body.includes("{{");
-  const draft = () => ({
-    name, body, category, language, footer, buttons, samples,
-    header: header.type === "TEXT" && !header.text ? null : header,
-  });
+  const gaps = tpl.variables.filter((v) => !params[v]?.trim());
+  const pastedList = pasted.split(/[\s,;]+/).map((s) => s.trim()).filter((s) => s.replace(/\D/g, "").length >= 8);
+  const recipients = [...new Set([...chosen, ...pastedList])];
+  const filtered = useMemo(() => (people.data ?? []).filter((p) =>
+    !find.trim() || `${p.name} ${p.code} ${p.phone}`.toLowerCase().includes(find.trim().toLowerCase())), [people.data, find]);
+  const offline = bot.data?.mode === "offline";
+  const testNumbers = bot.data?.test_numbers ?? [];
 
-  // The server decides what Meta will accept; this is a live echo of that, not a second opinion.
-  useEffect(() => {
-    if (!body.trim()) {
-      setProblems([]);
-      setPreview("");
-      return;
-    }
-    let alive = true;
-    const t = window.setTimeout(async () => {
-      try {
-        const r = await api.waTemplatePreview(draft());
-        if (alive) {
-          setProblems(r.problems);
-          setPreview(r.preview);
-        }
-      } catch { /* the create call reports problems too */ }
-    }, 400);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, body, category, language, footer, JSON.stringify(buttons), JSON.stringify(samples), JSON.stringify(header)]);
-
-  const create = async () => {
-    setBusy(true);
-    setMsg(null);
-    setErr(null);
-    try {
-      const r = await api.waTemplateCreate(draft());
-      if (r.ok) {
-        setMsg(r.detail);
-        setName("");
-        setBody("");
-        setButtons([]);
-        setSamples({});
-        await reload();
-      } else {
-        setErr(r.detail);
-      }
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+  const run = async (fn: () => Promise<string>) => {
+    setBusy(true); setMsg(null); setErr(null);
+    try { setMsg(await fn()); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-
-  const remove = async (t: WaTemplate) => {
-    if (!confirm(`Delete the template “${t.name}”? Meta removes it for good.`)) return;
-    try {
-      await api.waTemplateDelete(t.name, t.language);
-      await reload();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+  const sendOne = (to: string) => run(async () => (await api.waSend(to, { name: tpl.name, language: tpl.language, params })).detail);
+  const sendMany = () => {
+    const note = offline
+      ? `\n\nThe bot is OFFLINE: only your test numbers will get it; everyone else is skipped.`
+      : "";
+    if (!confirm(`Send “${tpl.name}” to ${recipients.length} number${recipients.length === 1 ? "" : "s"}?${note}\n\nEach one is a paid WhatsApp conversation.`)) return;
+    run(async () => {
+      await api.waBroadcast({ name: tpl.name, language: tpl.language, params }, recipients);
+      onStarted();
+      setChosen(new Set()); setPasted("");
+      return "Started. Progress shows under Broadcasts below - you can leave this page.";
+    });
   };
-
-  const setButton = (i: number, patch: Partial<WaTemplateButton>) =>
-    setButtons(buttons.map((b, n) => (n === i ? { ...b, ...patch } : b)));
+  const toggle = (p: string) => setChosen((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="page-title">WhatsApp templates</h1>
-        <p className="text-sm text-slate-500">
-          The only messages you can send to someone who has <b>not</b> written to you in the last 24
-          hours — order updates, dispatch notices, reminders. Meta has to approve each one first.
-        </p>
+    <div className="card space-y-4 border-pw-pink">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="font-display font-black uppercase text-xl leading-none">Send <span className="font-mono normal-case">{tpl.name}</span></div>
+        <div className="flex rounded-lg border-2 border-ink overflow-hidden text-sm font-bold">
+          {(["one", "many"] as const).map((m) => (
+            <button key={m} className={`px-3 py-1 ${mode === m ? "bg-pw-yellow" : "bg-white hover:bg-slate-50"}`} onClick={() => onMode(m)}>
+              {m === "one" ? "To one number" : "To many customers"}</button>
+          ))}
+        </div>
+        <button className="btn-ghost ml-auto" onClick={onClose}><X className="w-4 h-4" /> Close</button>
       </div>
 
-      <ErrorBox msg={error || err} />
-      {msg && <div className="card text-sm bg-sky-50 border-sky-200">{msg}</div>}
-      {data && !data.ok && <div className="card text-sm bg-amber-50 border-amber-200">{data.detail}</div>}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div className="space-y-4">
+          <TemplateValues tpl={tpl} params={params} onChange={setParams}
+            fields={mode === "many" ? CUSTOMER_FIELDS : []}
+            hint={mode === "many" ? "Type a value, or click a chip to put in each customer's own detail (filled in per customer)." : undefined} />
 
-      <div className="card space-y-3">
-        <div className="font-medium text-sm">Create a template</div>
-
-        <div className="grid md:grid-cols-3 gap-3">
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-slate-600">Name</span>
-            <input className="input w-full font-mono" placeholder="order_ready" value={name}
-              onChange={(e) => setName(e.target.value)} />
-            <span className="text-[11px] text-slate-400">Lowercase, numbers and underscores.</span>
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-slate-600">Category</span>
-            <select className="input w-full" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {(opts.data?.categories ?? ["UTILITY", "MARKETING", "AUTHENTICATION"]).map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <span className="text-[11px] text-slate-400">{CATEGORY_HELP[category]}</span>
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-slate-600">Language</span>
-            <select className="input w-full" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              {(opts.data?.languages ?? ["en", "hi", "gu"]).map((l) => <option key={l} value={l}>{l}</option>)}
-            </select>
-            <span className="text-[11px] text-slate-400">One template per language.</span>
-          </label>
-        </div>
-
-        <div className="grid md:grid-cols-3 gap-3">
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-slate-600">Header</span>
-            <select className="input w-full" value={header.type}
-              onChange={(e) => setHeader({ ...header, type: e.target.value as "TEXT" })}>
-              <option value="TEXT">Text (or none)</option>
-              <option value="IMAGE">Image</option>
-              <option value="VIDEO">Video</option>
-              <option value="DOCUMENT">Document</option>
-            </select>
-          </label>
-          <label className="space-y-1 md:col-span-2">
-            <span className="text-xs font-medium text-slate-600">
-              {header.type === "TEXT" ? "Header text (optional)" : "Public link to the file"}
-            </span>
-            {header.type === "TEXT" ? (
-              <input className="input w-full" value={header.text ?? ""}
-                onChange={(e) => setHeader({ ...header, text: e.target.value })} />
-            ) : (
-              <input className="input w-full font-mono" placeholder="https://…/order.pdf" value={header.link ?? ""}
-                onChange={(e) => setHeader({ ...header, link: e.target.value })} />
-            )}
-          </label>
-        </div>
-
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-600">Message</span>
-          <textarea className="input w-full" rows={4} dir="auto" value={body}
-            placeholder="Hello {{name}}, your order {{so_no}} is ready for dispatch."
-            onChange={(e) => setBody(e.target.value)} />
-          <span className="text-[11px] text-slate-400">
-            Use <span className="font-mono">{"{{name}}"}</span> for anything that changes each time — note the
-            double braces. These are Meta&apos;s templates, not the bot&apos;s own messages.
-          </span>
-        </label>
-        {singleBraces && (
-          <div className="text-xs text-rose-700">
-            That looks like <span className="font-mono">{"{name}"}</span>. Meta templates need double braces.
-          </div>
-        )}
-
-        {variables.length > 0 && (
-          <div className="rounded-lg border border-slate-200 p-2 space-y-1.5">
-            <div className="text-xs font-medium text-slate-600">Example values</div>
-            <div className="text-[11px] text-slate-500">
-              Meta reads your template with these filled in. Leave one blank and a reviewer sees the
-              literal text <span className="font-mono">{"{{" + variables[0] + "}}"}</span>, which is a
-              common reason for a rejection nobody can explain.
-            </div>
-            {variables.map((v) => (
-              <div key={v} className="flex gap-2 items-center">
-                <span className="font-mono text-xs w-32 shrink-0 text-slate-500">{`{{${v}}}`}</span>
-                <input className="input text-xs flex-1" value={samples[v] ?? ""} placeholder="e.g. Rajesh Patel"
-                  onChange={(e) => setSamples({ ...samples, [v]: e.target.value })} />
+          {mode === "one" ? (
+            <div className="space-y-2">
+              <div className="text-xs font-extrabold uppercase tracking-[0.04em]">WhatsApp number</div>
+              <div className="flex gap-2">
+                <input className="input flex-1" placeholder="e.g. 9876543210 or 919876543210" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                <button className="btn-primary" disabled={busy || !phone.trim() || gaps.length > 0} onClick={() => sendOne(phone)}>
+                  <Send className="w-4 h-4" /> Send</button>
               </div>
-            ))}
-          </div>
-        )}
-
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-600">Footer (optional)</span>
-          <input className="input w-full" value={footer} onChange={(e) => setFooter(e.target.value)} />
-        </label>
-
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-slate-600">Buttons (up to 3, optional)</span>
-          {buttons.map((b, i) => (
-            <div key={i} className="flex flex-wrap gap-1 items-center">
-              <select className="input text-xs w-32" value={b.type}
-                onChange={(e) => setButton(i, { type: e.target.value as "url" })}>
-                <option value="quick_reply">Quick reply</option>
-                <option value="url">Open a link</option>
-                <option value="call">Call a number</option>
-              </select>
-              <input className="input text-xs w-36" placeholder="Button label" value={b.text}
-                onChange={(e) => setButton(i, { text: e.target.value })} />
-              {b.type === "url" && (
-                <input className="input text-xs flex-1 font-mono" placeholder="https://…" value={b.url ?? ""}
-                  onChange={(e) => setButton(i, { url: e.target.value })} />
-              )}
-              {b.type === "call" && (
-                <input className="input text-xs flex-1 font-mono" placeholder="919876543210" value={b.phone ?? ""}
-                  onChange={(e) => setButton(i, { phone: e.target.value })} />
-              )}
-              <button className="btn-ghost text-[11px] text-rose-600"
-                onClick={() => setButtons(buttons.filter((_, n) => n !== i))}>✕</button>
+              <p className="text-xs font-semibold text-slate-600">A send you make here goes out even while the bot is offline.</p>
             </div>
-          ))}
-          {buttons.length < 3 && (
-            <button className="btn-ghost text-xs"
-              onClick={() => setButtons([...buttons, { type: "quick_reply", text: "" }])}>
-              + Add a button
-            </button>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-extrabold uppercase tracking-[0.04em]">Customers ({chosen.size} ticked)</div>
+                <div className="flex gap-2 text-xs font-bold">
+                  <button className="underline" onClick={() => setChosen(new Set([...chosen, ...filtered.map((p) => p.phone)]))}>Tick all {find ? "found" : ""} ({filtered.length})</button>
+                  <button className="underline" onClick={() => setChosen(new Set())}>Clear</button>
+                </div>
+              </div>
+              <input className="input w-full !h-9" placeholder="Find by name, code or number…" value={find} onChange={(e) => setFind(e.target.value)} />
+              <div className="border-2 border-ink rounded-lg max-h-60 overflow-y-auto">
+                {filtered.slice(0, 500).map((p) => (
+                  <label key={p.phone} className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 text-sm cursor-pointer hover:bg-slate-50">
+                    <input type="checkbox" checked={chosen.has(p.phone)} onChange={() => toggle(p.phone)} />
+                    <span className="font-bold truncate flex-1">{p.name || "(no name)"}</span>
+                    <span className="text-xs text-slate-600">{p.code}</span>
+                    <span className="font-mono text-xs">{p.phone}</span>
+                  </label>
+                ))}
+                {!filtered.length && <div className="px-3 py-4 text-sm text-slate-600">{people.loading ? "Loading…" : "No customers found."}</div>}
+              </div>
+              <div className="text-xs font-extrabold uppercase tracking-[0.04em] pt-1">Or paste numbers</div>
+              <textarea className="input w-full" rows={2} placeholder="One per line, or separated by commas" value={pasted} onChange={(e) => setPasted(e.target.value)} />
+            </div>
           )}
         </div>
 
-        {body && (
-          <div className="rounded-lg bg-[#efeae2] p-3">
-            <div className="text-[11px] text-slate-500 mb-1">What the customer sees</div>
-            <div className="bg-white rounded-lg px-3 py-2 shadow-sm max-w-md">
-              {header.type !== "TEXT" && header.link && (
-                <div className="text-[11px] text-slate-500 bg-slate-100 rounded px-2 py-3 mb-1 text-center">
-                  {header.type.toLowerCase()} attachment
+        <div className="space-y-3">
+          <div className="text-xs font-extrabold uppercase tracking-[0.04em]">What the customer sees</div>
+          <TemplateBubble tpl={tpl} params={sampleValues(params)} />
+          {mode === "many" && (
+            <>
+              {offline ? (
+                <div className="rounded-xl border-2 border-ink bg-pw-yellow px-3 py-2 text-sm font-bold">
+                  The bot is OFFLINE: a broadcast reaches only the test numbers{testNumbers.length ? ` (${testNumbers.join(", ")})` : " (none set)"}. Everyone else is skipped.
+                </div>
+              ) : (
+                <div className="rounded-xl border-2 border-ink bg-orange-50 px-3 py-2 text-sm font-semibold">
+                  The bot is LIVE: every ticked customer gets this message. Send yourself a test first.
                 </div>
               )}
-              {header.type === "TEXT" && header.text && <div className="text-sm font-semibold">{header.text}</div>}
-              <div className="text-sm whitespace-pre-wrap break-words">{preview || body}</div>
-              {footer && <div className="text-[11px] text-slate-400 mt-1">{footer}</div>}
-              {buttons.filter((b) => b.text).length > 0 && (
-                <MenuPreview options={{
-                  kind: "buttons",
-                  items: buttons.filter((b) => b.text).map((b) => ({
-                    title: b.type === "url" ? `🔗 ${b.text}` : b.type === "call" ? `📞 ${b.text}` : b.text,
-                    description: "",
-                  })),
-                  button_text: "", section_title: "", header: "", footer: "",
-                }} compact />
-              )}
-            </div>
-          </div>
-        )}
-
-        {problems.length > 0 && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 space-y-0.5">
-            {problems.map((p, i) => <div key={i} className="text-xs text-amber-900">⚠ {p}</div>)}
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <button className="btn-primary" disabled={busy || !name.trim() || !body.trim()} onClick={create}>
-            Send to Meta for approval
-          </button>
-          <span className="text-xs text-slate-500">
-            Usually minutes, sometimes a day. The decision is Meta&apos;s, not ours.
-          </span>
+              <div className="flex flex-wrap gap-2 items-center">
+                <input className="input w-48 !h-9" placeholder="Test to my number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                <button className="btn-ghost" disabled={busy || !phone.trim() || gaps.length > 0}
+                  title="Customer details are filled in from this number's customer record, if it has one"
+                  onClick={() => sendOne(phone)}>Send a test</button>
+              </div>
+              <button className="btn-primary w-full" disabled={busy || !recipients.length || gaps.length > 0} onClick={sendMany}>
+                <Users className="w-4 h-4" /> Send to {recipients.length} number{recipients.length === 1 ? "" : "s"}</button>
+            </>
+          )}
+          {gaps.length > 0 && (
+            <p className="text-xs font-bold text-orange-800">Fill in {gaps.map((g) => `{{${g}}}`).join(", ")} to send.</p>
+          )}
+          {msg && <div className="rounded-lg bg-green-50 border-2 border-green-700 px-3 py-2 text-sm font-bold text-green-800">{msg}</div>}
+          <ErrorBox msg={err} />
         </div>
       </div>
+    </div>
+  );
+}
 
-      {data?.templates?.length ? (
-        <div className="card p-0 overflow-auto">
-          <table className="w-full">
-            <thead>
-              <tr>
-                <th className="th">Name</th>
-                <th className="th">Status</th>
-                <th className="th">Category</th>
-                <th className="th">Message</th>
-                <th className="th"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.templates.map((t) => (
-                <tr key={`${t.id}-${t.language}`}>
-                  <td className="td">
-                    <div className="font-mono text-xs">{t.name}</div>
-                    <div className="text-[11px] text-slate-400">{t.language}</div>
-                  </td>
-                  <td className="td">
-                    <Badge tone={STATUS_TONE[t.status] || "slate"}>{t.status}</Badge>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{STATUS_HELP[t.status] || ""}</div>
-                    {t.feedback && <div className="text-[11px] text-rose-700 mt-0.5">{t.feedback}</div>}
-                  </td>
-                  <td className="td text-xs">{t.category}</td>
-                  <td className="td text-xs max-w-sm whitespace-pre-wrap break-words">{t.body}</td>
-                  <td className="td text-right">
-                    <button className="btn-ghost text-xs text-rose-600" onClick={() => remove(t)}>Delete</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        !loading && data?.ok && <Empty>No templates yet. Create one above.</Empty>
-      )}
+// ---------------- broadcast history ----------------
+function Broadcasts({ reloadKey }: { reloadKey: number }) {
+  const list = usePoll(() => api.waBroadcasts(), 4000, [reloadKey]);
+  const [open, setOpen] = useState<number | null>(null);
+  const rows = list.data ?? [];
+  if (!rows.length) return null;
+  return (
+    <div className="card !p-0 overflow-hidden">
+      <div className="px-5 py-3 font-display font-black uppercase text-xl leading-none">Broadcasts</div>
+      <table className="w-full">
+        <thead><tr><th className="th">Started</th><th className="th">Template</th><th className="th">Progress</th><th className="th">State</th><th className="th"></th></tr></thead>
+        <tbody>
+          {rows.map((b) => (
+            <BroadcastRow key={b.id} b={b} open={open === b.id} onToggle={() => setOpen(open === b.id ? null : b.id)} onChanged={list.reload} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function BroadcastRow({ b, open, onToggle, onChanged }: { b: WaBroadcast; open: boolean; onToggle: () => void; onChanged: () => void }) {
+  const done = b.sent + b.failed + b.skipped;
+  const pct = b.total ? Math.round((done / b.total) * 100) : 0;
+  return (
+    <>
+      <tr>
+        <td className="td text-xs">{fmt(b.created_at)}<div className="text-slate-600">{b.created_by}</div></td>
+        <td className="td font-mono text-xs">{b.template}</td>
+        <td className="td min-w-[220px]">
+          <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden border border-ink"><div className="h-full bg-pw-pink" style={{ width: `${pct}%` }} /></div>
+          <div className="text-xs font-semibold mt-1">{b.sent} sent · {b.failed} failed · {b.skipped} skipped · of {b.total}</div>
+        </td>
+        <td className="td"><Badge tone={STATE_TONE[b.status] || "slate"}>{b.status}</Badge></td>
+        <td className="td text-right whitespace-nowrap">
+          {b.status === "running" && (
+            <button className="btn-ghost !h-8 text-xs" onClick={async () => { await api.waBroadcastStop(b.id); onChanged(); }}><Square className="w-3 h-3" /> Stop</button>
+          )}
+          <button className="btn-ghost !h-8 text-xs ml-1" onClick={onToggle}>{open ? "Hide" : "Details"}</button>
+        </td>
+      </tr>
+      {open && <tr><td colSpan={5} className="td bg-slate-50"><BroadcastDetail id={b.id} /></td></tr>}
+    </>
+  );
+}
+
+function BroadcastDetail({ id }: { id: number }) {
+  const d = usePoll(() => api.waBroadcastDetail(id), 5000, [id]);
+  const [onlyProblems, setOnlyProblems] = useState(false);
+  useEffect(() => { if (d.data && d.data.failed + d.data.skipped > 0) setOnlyProblems(true); }, [d.data?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const results = (d.data?.results ?? []).filter((r) => !onlyProblems || r.state !== "sent");
+  return (
+    <div className="space-y-2">
+      <div className="text-xs font-semibold">Values: {Object.entries(d.data?.params ?? {}).map(([k, v]) => `{{${k}}} = ${v}`).join(" · ") || "none"}</div>
+      <label className="text-xs font-bold flex items-center gap-1"><input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} /> Only failed and skipped</label>
+      <div className="max-h-64 overflow-y-auto">
+        {results.map((r, i) => (
+          <div key={i} className="flex gap-3 text-xs py-1 border-b border-slate-200">
+            <span className="font-mono w-28">{r.phone}</span>
+            <span className="w-40 truncate font-semibold">{r.name}</span>
+            <Badge tone={r.state === "sent" ? "green" : r.state === "skipped" ? "amber" : "red"}>{r.state}</Badge>
+            <span className="text-slate-700">{r.error}</span>
+          </div>
+        ))}
+        {!results.length && <div className="text-xs text-slate-600">{d.loading ? "Loading…" : "Nothing to show."}</div>}
+      </div>
     </div>
   );
 }

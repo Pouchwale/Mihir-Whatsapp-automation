@@ -142,20 +142,21 @@ export const api = {
     req<SimResult>("/simulate", { method: "POST", body: JSON.stringify({ phone, text, type, selection }) }),
   // go-live readiness
   readiness: (deep = true) => req<Readiness>(`/readiness?deep=${deep}`),
-  // --- Meta-approved WhatsApp templates ---
-  waTemplates: () => req<{ ok: boolean; detail?: string; templates: WaTemplate[]; waba_id_set?: boolean }>("/wa-templates"),
-  waTemplateCreate: (t: WaTemplateIn) =>
-    req<{ ok: boolean; detail: string }>("/wa-templates", { method: "POST", body: JSON.stringify(t) }),
-  waTemplatePreview: (t: WaTemplateIn) =>
-    req<{ variables: string[]; problems: string[]; preview: string }>(
-      "/wa-templates/preview", { method: "POST", body: JSON.stringify(t) }),
-  waTemplateLanguages: () => req<{ languages: string[]; categories: string[] }>("/wa-templates/languages"),
-  waTemplateDelete: (name: string, language = "") =>
-    req<{ ok: boolean }>(`/wa-templates/${name}${language ? `?language=${language}` : ""}`, { method: "DELETE" }),
+  // --- Meta-approved WhatsApp templates (made and approved in WATI; here they are only used) ---
+  waTemplates: (refresh = false) => req<WaCatalogue>(`/wa-templates${refresh ? "?refresh=true" : ""}`),
+  waApproved: (refresh = false) => req<WaCatalogue>(`/wa-templates/approved${refresh ? "?refresh=true" : ""}`),
+  waSend: (phone: string, t: WaSendIn) =>
+    req<{ ok: boolean; detail: string }>("/wa-templates/send", { method: "POST", body: JSON.stringify({ ...t, phone }) }),
+  waRecipients: () => req<{ phone: string; name: string; code: string }[]>("/wa-templates/recipients"),
+  waBroadcast: (t: WaSendIn, phones: string[]) =>
+    req<{ ok: boolean; id: number }>("/wa-templates/broadcasts", { method: "POST", body: JSON.stringify({ ...t, phones }) }),
+  waBroadcasts: () => req<WaBroadcast[]>("/wa-templates/broadcasts"),
+  waBroadcastDetail: (id: number) => req<WaBroadcast>(`/wa-templates/broadcasts/${id}`),
+  waBroadcastStop: (id: number) => req<{ ok: boolean }>(`/wa-templates/broadcasts/${id}/stop`, { method: "POST" }),
 
   // --- visual workflow builder ---
   workflows: () => req<WorkflowSummary[]>("/workflows"),
-  workflowExamples: () => req<{ key: string; title: string; description: string }[]>("/workflows/examples"),
+  workflowExamples: () => req<{ key: string; title: string; description: string; steps: number }[]>("/workflows/examples"),
   workflow: (key: string) => req<WorkflowDetail>(`/workflows/${key}`),
   workflowCreate: (title: string, from_example = "") =>
     req<WorkflowDetail>("/workflows", { method: "POST", body: JSON.stringify({ title, from_example }) }),
@@ -287,26 +288,23 @@ export interface CustomerTest {
   sample: { phone: string; code: string | null; name: string; raw_contact: string | null; extra?: Record<string, string> }[];
 }
 
+export interface WaTemplateButton { type: string; text: string; url?: string; phone?: string }
 export interface WaTemplate {
   id: string; name: string; status: string; quality: string; category: string;
   language: string; body: string; footer: string; last_modified: string; feedback: string;
+  header: { type: string; text: string; link: string } | null;
+  buttons: WaTemplateButton[];
+  /** the {{...}} values to fill in on every send, in reading order */
+  variables: string[];
 }
-export interface WaTemplateButton {
-  type: "quick_reply" | "url" | "call";
-  text: string;
-  url?: string;
-  phone?: string;
-}
-export interface WaTemplateHeader {
-  type: "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
-  text?: string;
-  link?: string;
-}
-export interface WaTemplateIn {
-  name: string; body: string; category: string; language?: string;
-  header?: WaTemplateHeader | null; footer?: string; buttons?: WaTemplateButton[];
-  /** Meta reviews the template with these filled in; an empty one is read as literal "{{name}}". */
-  samples?: Record<string, string>;
+export interface WaCatalogue { ok: boolean; simulated?: boolean; detail?: string; templates: WaTemplate[]; waba_id_set?: boolean }
+export interface WaSendIn { name: string; language?: string; params: Record<string, string> }
+export interface WaBroadcastResult { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string }
+export interface WaBroadcast {
+  id: number; template: string; language: string; status: "running" | "done" | "stopped" | "interrupted";
+  total: number; sent: number; failed: number; skipped: number; created_by: string | null;
+  params: Record<string, string>; created_at: string | null; finished_at: string | null;
+  results?: WaBroadcastResult[];
 }
 
 export type Lang = "en" | "hi" | "gu";
@@ -415,12 +413,31 @@ export interface CustomerRow {
   so_label: string;
   /** your own columns, under the names you gave them */
   extra: Record<string, string>;
+  /** added on the Test data page */
+  is_test?: boolean;
 }
 export interface OrderRow {
   id: number; so_no: string; po_no: string | null; fg_item_code: string | null; fg_description: string | null;
   customer_name: string; customer_code: string | null; connection_status: string | null; real_status: string | null; fetched_at: string;
   extra: Record<string, string>;
+  is_test?: boolean;
 }
+// ---------------- Test data: customers and orders typed in by hand ----------------
+export interface TestCustomer { phone: string; name: string; code: string; added_at: string | null }
+export interface TestOrder {
+  id: number; phone: string; customer_name: string; customer_code: string; so_no: string; po_no: string;
+  fg_item_code: string; fg_description: string; real_status: string; added_at: string | null;
+}
+export interface TestOrderIn { phone: string; so_no: string; po_no: string; fg_item_code: string; fg_description: string; real_status: string }
+export const testData = {
+  list: () => req<{ customers: TestCustomer[]; orders: TestOrder[]; match_by: string; real: { customers: number; orders: number } }>("/test-data"),
+  addCustomer: (c: { phone: string; name: string; code: string }) => req<TestCustomer>("/test-data/customers", { method: "POST", body: JSON.stringify(c) }),
+  removeCustomer: (phone: string) => req<{ ok: boolean; orders_removed: number }>(`/test-data/customers/${phone}`, { method: "DELETE" }),
+  addOrder: (o: TestOrderIn) => req<TestOrder>("/test-data/orders", { method: "POST", body: JSON.stringify(o) }),
+  editOrder: (id: number, o: TestOrderIn) => req<TestOrder>(`/test-data/orders/${id}`, { method: "PUT", body: JSON.stringify(o) }),
+  removeOrder: (id: number) => req<{ ok: boolean }>(`/test-data/orders/${id}`, { method: "DELETE" }),
+  removeAll: () => req<{ ok: boolean; customers_removed: number; orders_removed: number }>("/test-data", { method: "DELETE" }),
+};
 // ---------------- Overview: conversations ----------------
 export interface InsightFilters {
   days?: number; date_from?: string; date_to?: string;
@@ -467,7 +484,7 @@ export interface SimResult {
   inbound: Msg | null; reply: Msg | null; replies?: Msg[]; session: SessionRow | null;
 }
 
-// ======================= accounts, the inbox and system controls =======================
+// ======================= accounts and system controls =======================
 export type Role = "owner" | "admin" | "agent";
 export interface UserInfo {
   id: number | null; role: Role; username: string; name: string; phone?: string | null; email?: string | null;
@@ -557,21 +574,3 @@ export const system = {
   version: () => req<{ version: string; released: string; commit: string | null; branch: string | null; changes: Release[] }>("/system/version"),
 };
 
-export interface InboxChat {
-  phone: string; customer_name: string | null; assignee: string; assignee_id: number | null; source: string;
-  started_at: string | null; last_message_at: string | null; last_inbound_at: string | null; window_open: boolean; mine: boolean;
-}
-export interface InboxDetail {
-  phone: string; customer: { name: string; code: string | null } | null; assignee: string | null; assignee_id: number | null;
-  assignee_name: string | null; source: string | null; started_at: string | null; window_open: boolean; window_closes_at: string | null;
-  messages: { id: number; direction: "in" | "out"; type: string; text: string | null; outcome: string | null; at: string }[];
-}
-export const inbox = {
-  list: () => at<{ me: UserInfo | null; chats: InboxChat[]; bot_mode: string }>("/agent/api", "/inbox"),
-  chat: (phone: string) => at<InboxDetail>("/agent/api", `/inbox/${phone}`),
-  reply: (phone: string, text: string) => at<{ ok: boolean }>("/agent/api", `/inbox/${phone}/reply`, { method: "POST", body: JSON.stringify({ text }) }),
-  take: (phone: string) => at<{ ok: boolean }>("/agent/api", `/inbox/${phone}/take`, { method: "POST" }),
-  pass: (phone: string, member_id: number) => at<{ ok: boolean }>("/agent/api", `/inbox/${phone}/pass`, { method: "POST", body: JSON.stringify({ member_id }) }),
-  release: (phone: string) => at<{ ok: boolean }>("/agent/api", `/inbox/${phone}/release`, { method: "POST" }),
-  team: () => at<{ id: number; name: string }[]>("/agent/api", "/team"),
-};

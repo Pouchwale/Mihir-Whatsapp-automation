@@ -24,6 +24,9 @@ class Customer(Base):
     # column. This is what they are offered and what they are allowed to ask about.
     so_numbers: Mapped[str | None] = mapped_column(Text)
     imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Added by hand on the Test data page. The daily customer import keeps these rows; a real customer
+    # with the same number replaces one.
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class OrderCache(Base):
@@ -39,6 +42,7 @@ class OrderCache(Base):
     extra: Mapped[str | None] = mapped_column(Text)  # JSON: the owner's added columns (app/columns.py)
     real_status: Mapped[str | None] = mapped_column(String(100))  # the only field shown to customer
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False)  # Test data page; kept by the order refresh
 
 
 STEPS = ("START", "AWAIT_SO", "CONFIRM", "AWAIT_FG", "DONE", "FAILED")
@@ -424,3 +428,25 @@ class WatiStatusEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     state: Mapped[str] = mapped_column(String(12))  # up | down | degraded | simulated
     reason: Mapped[str | None] = mapped_column(Text)
+
+
+class TemplateBroadcast(Base):
+    """One approved WhatsApp template sent to many customers, and how each send went.
+
+    `results` is a JSON list of {phone, name, state, error} where state is sent | failed | skipped;
+    a running broadcast is updated as it goes, so the page can show progress."""
+
+    __tablename__ = "template_broadcasts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    template: Mapped[str] = mapped_column(String(120))
+    language: Mapped[str | None] = mapped_column(String(20))
+    params: Mapped[str] = mapped_column(Text, default="{}")  # JSON: variable -> value, may use {customer_name}
+    status: Mapped[str] = mapped_column(String(12), default="running")  # running | done | stopped | interrupted
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    sent: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    results: Mapped[str] = mapped_column(Text, default="[]")
+    created_by: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)

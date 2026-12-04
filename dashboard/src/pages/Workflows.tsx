@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowDown, ArrowUp, Copy, Download, FileUp, Pencil, Sparkles, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Download, FileUp, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { ago, Empty, ErrorBox, usePoll } from "../ui";
 import { downloadJson, readJsonFile } from "../workflow/files";
@@ -14,7 +14,7 @@ export default function Workflows() {
   const routing = usePoll<RoutingOverview>(() => api.workflowRouting(), 15000);
   const examples = usePoll(() => api.workflowExamples(), 0);
   const [title, setTitle] = useState("");
-  const [from, setFrom] = useState("onboarding");
+  const [from, setFrom] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -110,30 +110,8 @@ export default function Workflows() {
 
       <ErrorBox msg={error || err} />
 
-      {routing.data && <RoutingCard r={routing.data} />}
-
-      <div className="card space-y-2">
-        <div className="font-medium text-sm">Start a new one</div>
-        <div className="flex flex-wrap gap-2">
-          <input className="input flex-1 min-w-48" placeholder="What is it for? e.g. New customer onboarding"
-            value={title} onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && create()} />
-          <select className="input" value={from} onChange={(e) => setFrom(e.target.value)}>
-            <option value="">Empty canvas</option>
-            {examples.data?.map((x) => <option key={x.key} value={x.key}>Start from: {x.title}</option>)}
-          </select>
-          <button className="btn-primary" disabled={busy || !title.trim()} onClick={create}>Create</button>
-        </div>
-        <div className="text-xs text-slate-500">
-          Already built it in WATI? Export the chatbot from WATI as JSON and use <b>Import JSON</b> — every step,
-          button and connection comes across as a draft, with a report of anything that had to change.
-        </div>
-      </div>
-
-      <AiCreateCard onDone={(key, note) => nav(`/workflows/${key}`, { state: { aiNote: note } })} />
-
       {data && data.length === 0 && !loading && (
-        <Empty>No workflows yet. Create one above, or import a chatbot exported from WATI.</Empty>
+        <Empty>No workflows yet. Pick a starter below, or import a chatbot exported from WATI.</Empty>
       )}
 
       {data && data.length > 0 && (
@@ -238,6 +216,37 @@ export default function Workflows() {
           </table>
         </div>
       )}
+      <div className="card space-y-3">
+        <div className="font-display font-black uppercase text-xl leading-none">Start a new workflow</div>
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {[{ key: "", title: "Blank canvas", description: "Start from nothing and add the steps yourself.", steps: 0 },
+            ...(examples.data ?? [])].map((x) => (
+            <button key={x.key || "blank"} type="button"
+              onClick={() => { setFrom(x.key); if (!title.trim() || (examples.data ?? []).some((e) => e.title === title)) setTitle(x.key ? x.title : ""); }}
+              className={`text-left rounded-xl border-2 border-ink px-3 py-2.5 transition ${from === x.key ? "bg-pw-yellow shadow-card" : "bg-white hover:bg-slate-50"}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-sm">{x.title}</span>
+                {x.steps > 0 && <span className="text-[11px] font-bold text-slate-600 shrink-0">{x.steps} steps</span>}
+              </div>
+              <div className="text-xs font-semibold text-slate-600 mt-0.5">{x.description}</div>
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input className="input flex-1 min-w-48" placeholder="Name it, e.g. Diwali enquiries"
+            value={title} onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && create()} aria-label="Workflow name" />
+          <button className="btn-primary" disabled={busy || !title.trim()} onClick={create}><Plus className="w-4 h-4" /> Create</button>
+        </div>
+        <div className="text-xs text-slate-500">
+          Everything starts as a draft - test it, publish it for your test numbers, then switch it on for everyone.
+          Built it in WATI already? Export the chatbot from WATI as JSON and use <b>Import JSON</b>.
+        </div>
+      </div>
+
+      <AiCreateCard onDone={(key, note) => nav(`/workflows/${key}`, { state: { aiNote: note } })} />
+
+      {routing.data && <RoutingCard r={routing.data} />}
     </div>
   );
 }
@@ -251,9 +260,12 @@ function RoutingCard({ r }: { r: RoutingOverview }) {
   const handoffs = r.workflows.flatMap((w) => w.jumps_to.map((to) => ({ from: w, to })));
 
   return (
-    <div className="card space-y-3 text-sm">
+    <details className="card space-y-3 text-sm" open={r.conflicts.length > 0}>
+      <summary className="cursor-pointer select-none">
+        <span className="font-medium">How an incoming WhatsApp message is answered</span>
+        {r.conflicts.length > 0 && <span className="ml-2 badge bg-pw-yellow text-ink">{r.conflicts.length} to check</span>}
+      </summary>
       <div>
-        <div className="font-medium">How an incoming WhatsApp message is answered</div>
         <div className="text-xs text-slate-500">
           Checked in this order for every message; the order-status bot is always on. A published workflow that is
           not switched on answers only your test numbers
@@ -307,7 +319,7 @@ function RoutingCard({ r }: { r: RoutingOverview }) {
           {r.conflicts.map((c) => <div key={c}>⚠ {c}</div>)}
         </div>
       )}
-    </div>
+    </details>
   );
 }
 

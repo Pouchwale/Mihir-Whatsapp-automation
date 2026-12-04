@@ -7,6 +7,7 @@ signs in with the setup admin key, which only works while no account exists.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
@@ -47,7 +48,7 @@ async def _people():
     await _wipe_people()
     # email through Brevo (mocked per test) so alerts and codes can be observed
     apply_overrides({**saved, "mail_provider": "brevo", "mail_from": "bot@pouchwale.com", "mail_api_key": "test-key",
-                     "workflow_test_numbers": "919000000001"})
+                     "workflow_test_numbers": "916666666666"})
     yield
     await mailer.drain()
     apply_overrides(saved)
@@ -129,17 +130,11 @@ async def test_setup_signin_roles_lockout_and_stepup():
         me = (await c.get("/admin/api/auth/me", headers=_h(token))).json()
         assert me["user"]["role"] == "owner"
 
-        # 4. an employee: user ID + password, no code, inbox only
+        # 4. employees no longer get accounts here - they reply in WATI
         r = await c.post("/admin/api/users", headers=_h(token), json={"role": "agent", "name": "Riya Sales",
                                                                        "username": "riya", "password": "Start-pass-77x"})
-        assert r.status_code == 200, r.text
-        assert r.json()["team_member_id"]
-        r = await c.post("/admin/api/auth/login", json={"login": "riya", "password": "Start-pass-77x"})
-        assert r.status_code == 200 and r.json()["token"], r.text
-        agent = r.json()["token"]
-        assert (await c.get("/admin/api/overview", headers=_h(agent))).status_code == 403
-        assert (await c.get("/admin/api/system/activity", headers=_h(agent))).status_code == 403
-        assert (await c.get("/agent/api/inbox", headers=_h(agent))).status_code == 200
+        assert r.status_code == 400 and "WATI" in r.json()["detail"], r.text
+        assert (await c.get("/agent/api/inbox", headers=_h(token))).status_code == 404
 
         # 5. an admin account needs the owner AND a password + code approval
         r = await c.post("/admin/api/users", headers=_h(token), json={"role": "admin", "name": "Second Admin",
@@ -159,25 +154,29 @@ async def test_setup_signin_roles_lockout_and_stepup():
 
         # 6. five wrong passwords lock the account and email security
         for _ in range(5):
-            r = await c.post("/admin/api/auth/login", json={"login": "riya", "password": "nope-nope-nope"})
+            r = await c.post("/admin/api/auth/login", json={"login": "admin2", "password": "nope-nope-nope"})
         assert r.status_code == 401
-        r = await c.post("/admin/api/auth/login", json={"login": "riya", "password": "Start-pass-77x"})
+        r = await c.post("/admin/api/auth/login", json={"login": "admin2", "password": "Second-key-88x"})
         assert r.status_code == 423 and "locked" in r.json()["detail"]
         await mailer.drain()
         subjects = [json.loads(call.request.content)["subject"] for call in mock.calls]
-        assert any("Account locked: Riya Sales" in s for s in subjects)
+        assert any("Account locked: Second Admin" in s for s in subjects)
 
-        # 7. the owner unlocks; the employee signs in again
-        riya = (await c.get("/admin/api/users", headers=_h(token))).json()
-        rid = next(u["id"] for u in riya if u["username"] == "riya")
-        assert (await c.put(f"/admin/api/users/{rid}", headers=_h(token), json={"unlock": True})).status_code == 200
-        assert (await c.post("/admin/api/auth/login", json={"login": "riya", "password": "Start-pass-77x"})).status_code == 200
+        # 7. the owner unlocks; the admin can sign in again (password, then a code)
+        people_now = (await c.get("/admin/api/users", headers=_h(token))).json()
+        rid = next(u["id"] for u in people_now if u["username"] == "admin2")
+        assert (await c.put(f"/admin/api/users/{rid}", headers=_h(token), json={"unlock": True})).status_code == 428
+        ok = await _approve(c, token, "change_admin", mock)
+        r = await c.put(f"/admin/api/users/{rid}", headers=_h(token, **{"X-Stepup-Token": ok}), json={"unlock": True})
+        assert r.status_code == 200, r.text
+        r = await c.post("/admin/api/auth/login", json={"login": "admin2", "password": "Second-key-88x"})
+        assert r.status_code == 200 and r.json()["otp_required"] is True
 
-        # 8. removing a person needs approval; their sessions end at once
+        # 8. removing a person needs approval; they cannot sign in afterwards
         assert (await c.delete(f"/admin/api/users/{rid}", headers=_h(token))).status_code == 428
         ok = await _approve(c, token, "delete_user", mock)
         assert (await c.delete(f"/admin/api/users/{rid}", headers=_h(token, **{"X-Stepup-Token": ok}))).status_code == 200
-        assert (await c.get("/agent/api/inbox", headers=_h(agent))).status_code == 401
+        assert (await c.post("/admin/api/auth/login", json={"login": "admin2", "password": "Second-key-88x"})).status_code == 401
 
         # 9. a wrong code counts as a failed attempt too
         r = await c.post("/admin/api/auth/login", json={"login": "mihir", "password": OWNER_PW})
@@ -190,7 +189,7 @@ async def test_setup_signin_roles_lockout_and_stepup():
         actions = {i["action"] for i in log["items"]}
         assert {"owner_created", "signed_in", "user_created", "account_locked", "user_removed", "action_approved",
                 "sign_in_failed"} <= actions
-        assert OWNER_PW not in json.dumps(log) and "Start-pass-77x" not in json.dumps(log)
+        assert OWNER_PW not in json.dumps(log) and "Second-key-88x" not in json.dumps(log)
         assert (await c.get("/admin/api/system/activity/verify", headers=_h(token))).json()["ok"] is True
         exported = await c.get("/admin/api/system/activity/export.json", headers=_h(token))
         assert exported.status_code == 200 and exported.json()["count"] >= len(log["items"])
@@ -229,51 +228,33 @@ async def test_offline_answers_only_test_numbers_and_needs_approval(clean_sessio
         res = await wati.send_text("919167861236", "should not go")
         assert res.get("blocked") == "bot offline"
         # a test number still gets the full bot
-        assert bot_mode.may_answer("919000000001") and bot_mode.may_send("919000000001")
+        assert bot_mode.may_answer("916666666666") and bot_mode.may_send("916666666666")
 
         ok = await _approve(c, token, "bot_live", mock)
         r = await c.post("/admin/api/system/bot", headers=_h(token, **{"X-Stepup-Token": ok}), json={"mode": "live"})
         assert r.json()["mode"] == "live"
 
 
-# ---------------------------------------------------------------- employee inbox
-async def test_employee_inbox_reply_pass_and_hand_back(clean_sessions):
-    from app.services import handover
+# ---------------------------------------------------------------- no employee sign-in
+async def test_an_old_employee_account_cannot_sign_in_or_keep_a_session(clean_sessions):
+    """Employees reply in the WATI dashboard. An employee account left over from before is refused at
+    sign-in, and a session it already had stops working."""
 
-    async with client() as c, respx.mock(assert_all_called=False) as mock:
-        mock.post(BREVO).mock(return_value=Response(201, json={}))
-        token = await _owner_token(c, mock)
-        for name, uname in (("Asha Desk", "asha"), ("Ravi Desk", "ravi")):
-            r = await c.post("/admin/api/users", headers=_h(token), json={"role": "agent", "name": name,
-                                                                           "username": uname, "password": "Desk-pass-2026"})
-            assert r.status_code == 200, r.text
-        asha = (await c.post("/admin/api/auth/login", json={"login": "asha", "password": "Desk-pass-2026"})).json()["token"]
-        ravi = (await c.post("/admin/api/auth/login", json={"login": "ravi", "password": "Desk-pass-2026"})).json()["token"]
-
-        phone = "919167861236"
-        async with session_scope() as db:
-            db.add(MessageLog(phone_e164=phone, direction="in", msg_type="text", text="I need a person"))
-            await handover.start(db, phone, "", "workflow test")
-
-        # open chats are visible to every employee
-        assert [ch["phone"] for ch in (await c.get("/agent/api/inbox", headers=_h(asha))).json()["chats"]] == [phone]
-        r = await c.post(f"/agent/api/inbox/{phone}/reply", headers=_h(asha), json={"text": "Hello, Asha here."})
-        assert r.status_code == 200, r.text
-        assert wati.outbox[-1]["text"] == "Hello, Asha here."
-        # replying took the chat: Ravi no longer sees it
-        assert (await c.get("/agent/api/inbox", headers=_h(ravi))).json()["chats"] == []
-        assert (await c.get(f"/agent/api/inbox/{phone}", headers=_h(ravi))).status_code == 403
-
-        team = (await c.get("/agent/api/team", headers=_h(asha))).json()
-        ravi_id = next(m["id"] for m in team if m["name"] == "Ravi Desk")
-        assert (await c.post(f"/agent/api/inbox/{phone}/pass", headers=_h(asha), json={"member_id": ravi_id})).status_code == 200
-        assert [ch["phone"] for ch in (await c.get("/agent/api/inbox", headers=_h(ravi))).json()["chats"]] == [phone]
-        assert (await c.post(f"/agent/api/inbox/{phone}/release", headers=_h(ravi))).status_code == 200
-        async with session_scope() as db:
-            assert await handover.active(db, phone) is None
-
-        acts = {i["action"] for i in (await c.get("/admin/api/system/activity?category=chat", headers=_h(token))).json()["items"]}
-        assert {"agent_replied", "chat_passed_on", "chat_handed_back"} <= acts
+    async with session_scope() as db:
+        old = User(role="agent", username="olddesk", name="Old Desk", password_hash=auth.hash_password("Desk-pass-2026"),
+                   active=True, must_change_password=False)
+        db.add(old)
+        await db.flush()
+        token = "left-over-employee-session"
+        db.add(AuthSession(token_hash=auth._sha(token), user_id=old.id, created_at=utcnow(), last_seen_at=utcnow(),
+                           expires_at=utcnow() + timedelta(hours=8)))
+    async with client() as c:
+        r = await c.post("/admin/api/auth/login", json={"login": "olddesk", "password": "Desk-pass-2026"})
+        assert r.status_code == 403 and "WATI" in r.json()["detail"]
+        assert (await c.get("/admin/api/auth/me", headers=_h(token))).status_code == 401
+        assert (await c.get("/agent/api/inbox", headers=_h(token))).status_code == 404
+    async with session_scope() as db:
+        await db.delete(await db.get(User, old.id))
 
 
 # ---------------------------------------------------------------- alert emails choose their topics

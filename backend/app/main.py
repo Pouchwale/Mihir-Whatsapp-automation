@@ -15,8 +15,8 @@ from .db import dispose_db, init_db
 from .jobs import customer_sync, order_refresh, queue_worker, scheduler
 from .logging_setup import setup_logging
 from .middleware import AuditTrail, SecurityHeaders
-from .routers import (admin, agent, auth as auth_router, connections, health, insights, system,
-                      templates as templates_router, wa_templates, webhook, workflows)
+from .routers import (admin, auth as auth_router, connections, health, insights, system,
+                      templates as templates_router, test_data, wa_templates, webhook, workflows)
 from .services import activity, alerts, bot_mode, mailer, preflight, recovery, settings_store, templates
 from .version import VERSION, build
 
@@ -112,8 +112,8 @@ app.include_router(webhook.router)
 app.include_router(auth_router.router)
 app.include_router(auth_router.users)
 app.include_router(system.router)
-app.include_router(agent.router)
 app.include_router(health.router)
+app.include_router(test_data.router)
 app.include_router(admin.router)
 app.include_router(insights.router)
 app.include_router(templates_router.router)

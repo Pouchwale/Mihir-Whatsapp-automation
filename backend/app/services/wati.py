@@ -36,7 +36,33 @@ V1_LIST = "/api/v1/sendInteractiveListMessage"
 V3_INTERACTIVE = "/api/ext/v3/conversations/messages/interactive"
 WHATSAPP_TEMPLATES = "/api/v1/whatsapp-templates"
 MESSAGE_TEMPLATES = "/api/ext/v3/messagetemplates"
+LEGACY_TEMPLATES = "/api/v1/getMessageTemplates"  # older accounts list their templates only here
 WEBHOOK_ENDPOINTS = "/api/v2/webhookEndpoints"  # register where WATI posts incoming messages
+
+
+def _template_rows(data) -> list[dict]:
+    """The list of templates inside a WATI listing response. The field holding it differs between
+    API versions (result, data, items, messageTemplates, message_templates...), so take the first
+    list of objects that look like templates."""
+    if isinstance(data, list):
+        return [t for t in data if isinstance(t, dict)]
+    if not isinstance(data, dict):
+        return []
+    for field in ("result", "data", "items", "messageTemplates", "message_templates", "templates"):
+        got = data.get(field)
+        if isinstance(got, list):
+            return [t for t in got if isinstance(t, dict)]
+        if isinstance(got, dict):  # {"data": {"items": [...]}}
+            inner = _template_rows(got)
+            if inner:
+                return inner
+    return []
+
+
+def _template_key(t: dict) -> str:
+    lang = t.get("language")
+    lang = (lang.get("value") or lang.get("key")) if isinstance(lang, dict) else lang
+    return f"{t.get('id') or ''}|{t.get('name') or t.get('elementName') or ''}|{lang or ''}"
 
 
 class WatiError(Exception):
@@ -638,17 +664,40 @@ class WatiClient:
         log.info("wati_template_created", name=payload.get("elementName"))
         return data
 
-    async def list_templates(self, page: int = 1, page_size: int = 100) -> list[dict]:
-        """Every template with its Meta approval state. Returns [] rather than raising when the
-        account cannot list them, so the page still renders."""
+    async def list_templates(self, page_size: int = 100, max_pages: int = 10) -> list[dict]:
+        """Every template in the WATI account with its Meta approval state, all pages of it.
+
+        Tries the v3 listing first and WATI's older v1 one (/api/v1/getMessageTemplates) when v3 fails
+        or comes back empty: accounts differ in which of the two they answer. If both fail, the v3
+        error is the one raised, because it is the documented one."""
         if self.mocked:
             return []
-        data = await self._get(MESSAGE_TEMPLATES, params={"page_number": page, "page_size": page_size})
-        for field in ("result", "data", "items", "messageTemplates"):
-            got = data.get(field) if isinstance(data, dict) else None
-            if isinstance(got, list):
+        first_error: Exception | None = None
+        try:
+            got = await self._all_pages(MESSAGE_TEMPLATES, "page_number", "page_size", page_size, max_pages)
+            if got:
                 return got
-        return data if isinstance(data, list) else []
+        except (WatiError, WatiRejected) as e:
+            first_error = e
+        try:
+            got = await self._all_pages(LEGACY_TEMPLATES, "pageNumber", "pageSize", page_size, max_pages)
+        except Exception:  # noqa: BLE001 - the fallback failing must not hide why the main call failed
+            got = []
+        if not got and first_error is not None:
+            raise first_error
+        return got
+
+    async def _all_pages(self, path: str, page_key: str, size_key: str, size: int, max_pages: int) -> list[dict]:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for page in range(1, max_pages + 1):
+            rows = _template_rows(await self._get(path, params={page_key: page, size_key: size}))
+            fresh = [t for t in rows if _template_key(t) not in seen]
+            seen.update(_template_key(t) for t in fresh)
+            out += fresh
+            if len(rows) < size or not fresh:  # last page (or an API that ignores paging)
+                break
+        return out
 
     async def delete_template(self, name: str, waba_id: str, language: str = "") -> dict:
         """WATI needs the WABA id here, which is the one template setting that is not the API token."""

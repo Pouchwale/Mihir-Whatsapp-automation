@@ -118,7 +118,8 @@ async def list_all():
 
 @router.get("/examples")
 async def list_examples():
-    return [{"key": e["key"], "title": e["title"], "description": e["description"]} for e in store.examples()]
+    return [{"key": e["key"], "title": e["title"], "description": e["description"], "steps": e["steps"]}
+            for e in store.examples()]
 
 
 @router.post("/validate")

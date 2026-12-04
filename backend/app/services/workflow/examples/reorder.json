@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "title": "Reorder",
+  "description": "A repeat order: which product, how many, by when, a check that it is right, then to your sales team.",
+  "start": "q_item",
+  "settings": {},
+  "nodes": [
+    {
+      "id": "q_item",
+      "type": "question",
+      "title": "Which product?",
+      "x": 40,
+      "y": 40,
+      "text": {
+        "en": "Happy to help with a repeat order! Which product do you want again? Type the item name or your last SO number.",
+        "hi": "रिपीट ऑर्डर में मदद करके खुशी होगी! कौन सा प्रोडक्ट फिर से चाहिए? आइटम का नाम या पिछला SO नंबर लिखें।",
+        "gu": "રિપીટ ઓર્ડરમાં મદદ કરવામાં આનંદ થશે! કઈ પ્રોડક્ટ ફરીથી જોઈએ છે? આઇટમનું નામ અથવા છેલ્લો SO નંબર લખો."
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "item"
+    },
+    {
+      "id": "q_qty",
+      "type": "question",
+      "title": "How many?",
+      "x": 380,
+      "y": 40,
+      "text": {
+        "en": "How many pieces this time?",
+        "hi": "इस बार कितने पीस?",
+        "gu": "આ વખતે કેટલા પીસ?"
+      },
+      "input": {
+        "kind": "text"
+      },
+      "validate": {
+        "type": "number",
+        "min": "1"
+      },
+      "store": "quantity",
+      "max_retries": 2,
+      "invalid_text": {
+        "en": "Please type a number, for example 5000.",
+        "hi": "कृपया एक संख्या लिखें, जैसे 5000.",
+        "gu": "કૃપા કરીને એક સંખ્યા લખો, જેમ કે 5000."
+      }
+    },
+    {
+      "id": "q_when",
+      "type": "question",
+      "title": "By when?",
+      "x": 720,
+      "y": 40,
+      "text": {
+        "en": "By when do you need it?",
+        "hi": "यह कब तक चाहिए?",
+        "gu": "આ ક્યાં સુધીમાં જોઈએ છે?"
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "needed_by"
+    },
+    {
+      "id": "q_confirm",
+      "type": "question",
+      "title": "Check",
+      "x": 1060,
+      "y": 40,
+      "text": {
+        "en": "So that is {quantity} pieces of {item}, needed by {needed_by}. Is that right?",
+        "hi": "तो {item} के {quantity} पीस, {needed_by} तक चाहिए। क्या यह सही है?",
+        "gu": "તો {item} ના {quantity} પીસ, {needed_by} સુધીમાં જોઈએ છે. શું આ સાચું છે?"
+      },
+      "input": {
+        "kind": "buttons",
+        "options": [
+          {
+            "value": "yes",
+            "label": {
+              "en": "Yes, that's right",
+              "hi": "हाँ, सही है",
+              "gu": "હા, સાચું છે"
+            }
+          },
+          {
+            "value": "no",
+            "label": {
+              "en": "Change it",
+              "hi": "बदलना है",
+              "gu": "બદલવું છે"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tag",
+      "type": "tags",
+      "title": "Tag: reorder",
+      "x": 1400,
+      "y": 40,
+      "tags": [
+        "reorder"
+      ],
+      "remove": false
+    },
+    {
+      "id": "assign",
+      "type": "assign",
+      "title": "Give it to Sales (set your WATI team)",
+      "x": 1740,
+      "y": 40,
+      "to": "team",
+      "teams": [
+        "Sales"
+      ],
+      "email": ""
+    },
+    {
+      "id": "fallback",
+      "type": "end",
+      "title": "Team not reachable",
+      "x": 1740,
+      "y": 380,
+      "text": {
+        "en": "Thank you! Our sales team will confirm your order and price shortly.",
+        "hi": "धन्यवाद! हमारी सेल्स टीम जल्द ही आपका ऑर्डर और कीमत कन्फर्म करेगी।",
+        "gu": "આભાર! અમારી સેલ્સ ટીમ જલ્દી જ તમારો ઓર્ડર અને કિંમત કન્ફર્મ કરશે."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "q_item",
+      "port": "next",
+      "to": "q_qty"
+    },
+    {
+      "id": "e2",
+      "from": "q_qty",
+      "port": "next",
+      "to": "q_when"
+    },
+    {
+      "id": "e3",
+      "from": "q_when",
+      "port": "next",
+      "to": "q_confirm"
+    },
+    {
+      "id": "e4",
+      "from": "q_confirm",
+      "port": "opt:yes",
+      "to": "tag"
+    },
+    {
+      "id": "e5",
+      "from": "q_confirm",
+      "port": "opt:no",
+      "to": "q_item"
+    },
+    {
+      "id": "e6",
+      "from": "tag",
+      "port": "next",
+      "to": "assign"
+    },
+    {
+      "id": "e7",
+      "from": "assign",
+      "port": "on_error",
+      "to": "fallback"
+    }
+  ]
+}

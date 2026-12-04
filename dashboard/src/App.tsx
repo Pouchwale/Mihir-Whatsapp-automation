@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
-  Activity, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, Inbox as InboxIcon, KeyRound,
+  Activity, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
   LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
   Settings as SettingsIcon, ShieldCheck, Table2, UserCog, UserPlus, Users, Workflow, type LucideIcon,
 } from "lucide-react";
@@ -10,10 +10,10 @@ import { ChangePassword, SignIn, StepUpHost } from "./auth";
 import logoPink from "./assets/pouchwale-logo-pink.png";
 import ActivityPage from "./pages/Activity";
 import Data from "./pages/Data";
+import TestData from "./pages/TestData";
 import Diagnostics from "./pages/Diagnostics";
 import GoLive from "./pages/GoLive";
 import Imports from "./pages/Imports";
-import Inbox from "./pages/Inbox";
 import Messages from "./pages/Messages";
 import Mismatches from "./pages/Mismatches";
 import NewCustomers from "./pages/NewCustomers";
@@ -49,7 +49,6 @@ const NAV: NavGroup[] = [
   {
     label: "Conversations",
     items: [
-      { to: "/inbox", label: "Employee inbox", icon: InboxIcon },
       { to: "/messages", label: "Chat log", icon: MessagesSquare },
       { to: "/sessions", label: "Live sessions", icon: Users },
     ],
@@ -59,6 +58,7 @@ const NAV: NavGroup[] = [
     items: [
       { to: "/imports", label: "Data sources", icon: Database },
       { to: "/data", label: "Browse data", icon: Table2 },
+      { to: "/test-data", label: "Test data", icon: Beaker },
       { to: "/new-customers", label: "New customers", icon: UserPlus },
       { to: "/name-mismatches", label: "Name mismatches", icon: GitCompareArrows },
     ],
@@ -80,7 +80,6 @@ const NAV: NavGroup[] = [
     ],
   },
 ];
-const AGENT_NAV: NavGroup[] = [{ items: [{ to: "/inbox", label: "Employee inbox", icon: InboxIcon }] }];
 
 function here(nav: NavGroup[], pathname: string) {
   const all = nav.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label })));
@@ -225,7 +224,7 @@ export default function App() {
     auth.me().then((m) => setUser(m.user)).catch(() => { clearKey(); setUser(null); });
     return () => onSignedOut(null);
   }, []);
-  const isAdmin = !!user && user.role !== "agent";
+  const isAdmin = !!user; // only owners and admins can sign in; employees work in WATI
   useEffect(() => {
     if (!isAdmin) return;
     api.overview().then((o) => setMode(o.health)).catch(() => {});
@@ -245,9 +244,9 @@ export default function App() {
   if (user === undefined) return <div className="p-8 text-slate-600">Loading…</div>;
   if (user === null) return <SignIn onIn={(u) => setUser(u)} />;
 
-  const nav = isAdmin ? NAV : AGENT_NAV;
+  const nav = NAV;
   const current = here(nav, pathname);
-  const routes = isAdmin ? (
+  const routes = (
     <Routes>
       <Route path="/" element={<Overview />} />
       <Route path="/workflows" element={<Workflows />} />
@@ -258,11 +257,11 @@ export default function App() {
       <Route path="/templates" element={<Templates />} />
       <Route path="/simulator" element={<Simulator />} />
       <Route path="/wa-templates" element={<WaTemplates />} />
-      <Route path="/inbox" element={<Inbox />} />
       <Route path="/messages" element={<Messages />} />
       <Route path="/sessions" element={<Sessions />} />
       <Route path="/imports" element={<Imports />} />
       <Route path="/data" element={<Data />} />
+      <Route path="/test-data" element={<TestData />} />
       <Route path="/new-customers" element={<NewCustomers />} />
       <Route path="/name-mismatches" element={<Mismatches />} />
       <Route path="/people" element={<People me={user} />} />
@@ -272,11 +271,6 @@ export default function App() {
       <Route path="/go-live" element={<GoLive />} />
       <Route path="/diagnostics" element={<Diagnostics />} />
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
-  ) : (
-    <Routes>
-      <Route path="/inbox" element={<Inbox />} />
-      <Route path="*" element={<Navigate to="/inbox" replace />} />
     </Routes>
   );
 

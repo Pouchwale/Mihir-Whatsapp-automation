@@ -27,6 +27,8 @@ export interface CanvasApi {
   /** The readable starting view: everything if it fits legibly, otherwise the start step. */
   home: () => void;
   focus: (id: string) => void;
+  /** Pan just enough to bring a step into view, if it is off screen or under a side panel. */
+  reveal: (id: string) => void;
 }
 
 interface CardData extends Record<string, unknown> {
@@ -38,6 +40,9 @@ interface CardData extends Record<string, unknown> {
   worst: "fail" | "warn" | null;
   unreachable: boolean;
   wired: string[];
+  /** test chat: the step waiting for the customer now, and the steps the test has passed through */
+  testNow: boolean;
+  testSeen: boolean;
 }
 
 /** A one-line description of what a step does, for the card body. */
@@ -169,7 +174,7 @@ function Choices({ node, lang, wired }: { node: WfNode; lang: Lang; wired: strin
 /** One step on the canvas, drawn the way WATI draws it: the message as the customer will see it, and
  *  every button or row they can tap, each with its own connector. */
 function Card({ data, selected }: NodeProps) {
-  const { node, lang, isStart, starts, worst, unreachable, wired } = data as unknown as CardData;
+  const { node, lang, isStart, starts, worst, unreachable, wired, testNow, testSeen } = data as unknown as CardData;
   const meta = metaOf(node.type);
   const style = styleOf(node.type);
   const ports = portsOf(node);
@@ -177,8 +182,11 @@ function Card({ data, selected }: NodeProps) {
     && node.input.kind !== "text" && node.input.kind !== "data_list";
   const others = ports.filter((p) => !(tappable && p.port.startsWith("opt:")));
   const says = ["message", "question", "end", "product_list"].includes(node.type);
-  const border = selected
+  const border = testNow
+    ? "border-pw-pink ring-4 ring-pw-pink/40"
+    : selected
     ? "border-brand-500 ring-2 ring-brand-500/25"
+    : testSeen ? "border-sky-400 ring-2 ring-sky-300/40"
     : worst === "fail" ? "border-rose-300" : worst === "warn" ? "border-amber-300" : "border-slate-200";
 
   return (
@@ -194,6 +202,8 @@ function Card({ data, selected }: NodeProps) {
         </span>
         <span className="text-[13px] font-semibold text-slate-800 truncate">{node.title || meta.title}</span>
         <span className="ml-auto flex items-center gap-1.5 shrink-0">
+          {testNow && <span className="badge bg-pw-pink text-white !text-[10px] !py-0">Test is here</span>}
+          {!testNow && testSeen && <span className="badge bg-sky-100 text-sky-800 !text-[10px] !py-0">Tested</span>}
           {isStart && <span className="badge bg-brand-50 text-brand-700 !text-[10px] !py-0">Start</span>}
           {worst && <span className={`w-2 h-2 rounded-full ${worst === "fail" ? "bg-rose-500" : "bg-amber-400"}`} />}
         </span>
@@ -266,6 +276,9 @@ interface Props {
   onChange: (doc: WorkflowDoc) => void;
   onDropNode: (kind: NodeKind, at: { x: number; y: number }) => void;
   onReady?: (api: CanvasApi) => void;
+  /** the test chat's trail: steps it went through, and where it waits now */
+  trail?: string[];
+  current?: string | null;
 }
 
 export default function Canvas(props: Props) {
@@ -276,7 +289,7 @@ export default function Canvas(props: Props) {
   );
 }
 
-function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDropNode, onReady }: Props) {
+function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDropNode, onReady, trail, current }: Props) {
   const rf = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
 
@@ -291,6 +304,7 @@ function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDr
   }, [onChange]);
 
   const reachable = useMemo(() => reachableFrom(doc), [doc]);
+  const seen = useMemo(() => new Set(trail ?? []), [trail]);
   const worst = useMemo(() => {
     const m = new Map<string, "fail" | "warn">();
     for (const i of issues) {
@@ -324,11 +338,13 @@ function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDr
             worst: worst.get(n.id) ?? null,
             unreachable: !reachable.has(n.id),
             wired: doc.edges.filter((e) => e.from === n.id).map((e) => e.port),
+            testNow: !!current && current === n.id,
+            testSeen: seen.has(n.id),
           } as CardData,
         } as Node;
       });
     });
-  }, [doc, lang, selected, worst, reachable]);
+  }, [doc, lang, selected, worst, reachable, seen, current]);
 
   useEffect(() => {
     // An exit that no longer exists (a deleted button, the old "next" of a hand-over) has no handle
@@ -443,6 +459,15 @@ function Inner({ doc, lang, issues, selected, readOnly, onSelect, onChange, onDr
         const n = docRef.current.nodes.find((x) => x.id === id);
         if (n) void rf.setCenter((n.x ?? 0) + CARD_W / 2, (n.y ?? 0) + CARD_H / 2,
           { zoom: Math.max(rf.getZoom(), 0.9), duration: 300 });
+      },
+      reveal: (id: string) => {
+        const n = docRef.current.nodes.find((x) => x.id === id);
+        const box = wrap.current?.getBoundingClientRect();
+        if (!n || !box) return;
+        const tl = rf.flowToScreenPosition({ x: n.x ?? 0, y: n.y ?? 0 });
+        const br = rf.flowToScreenPosition({ x: (n.x ?? 0) + CARD_W, y: (n.y ?? 0) + CARD_H });
+        const inside = tl.x >= box.left + 8 && br.x <= box.right - 8 && tl.y >= box.top + 8 && tl.y <= box.bottom - 60;
+        if (!inside) void rf.setCenter((n.x ?? 0) + CARD_W / 2, (n.y ?? 0) + CARD_H / 2, { zoom: rf.getZoom(), duration: 300 });
       },
     });
   }, [onReady, rf, placeView]);

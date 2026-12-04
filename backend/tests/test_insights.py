@@ -18,9 +18,9 @@ from app.main import app
 from app.models import AgentHandover, Customer, MessageLog, NewCustomer, Session, utcnow
 
 H = {"X-Admin-Key": "test-admin"}
-BOT_ONLY = "918888888811"       # the bot answered, status delivered
-TO_PERSON = "918888888822"      # started with the bot, a person took over
-WORKFLOW_ONLY = "918888888833"  # a workflow answered, never in the customer list
+BOT_ONLY = "917777777777"       # the bot answered, status delivered
+TO_PERSON = "916666666666"      # started with the bot, a person took over
+WORKFLOW_ONLY = "918888888888"  # a workflow answered, never in the customer list
 MINE = (BOT_ONLY, TO_PERSON, WORKFLOW_ONLY)
 
 

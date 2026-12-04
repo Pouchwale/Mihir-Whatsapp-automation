@@ -104,7 +104,7 @@ export function SignIn({ onIn }: { onIn: (user: UserInfo) => void }) {
     });
   };
   return (
-    <Shell eyebrow="Order Status Bot" title="Sign in" sub="Admins: your WhatsApp number and password, then a one-time code. Employees: your user ID and password.">
+    <Shell eyebrow="Order Status Bot" title="Sign in" sub="Your WhatsApp number (or user ID) and password, then a one-time code. Employees reply to customers in the WATI dashboard.">
       <form onSubmit={submit} className="space-y-4">
         <div><Label htmlFor="login">WhatsApp number or user ID</Label><input id="login" className="input w-full !h-11" autoComplete="username" value={login} onChange={(e) => setLogin(e.target.value)} autoFocus /></div>
         <div><Label htmlFor="pw">Password</Label><input id="pw" className="input w-full !h-11" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></div>

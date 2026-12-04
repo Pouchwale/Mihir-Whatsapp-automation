@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, type WaCatalogue } from "../api";
+import { TemplateBubble, TemplateSelect, TemplateValues } from "../waTemplateParts";
 import {
   AI_FAQ_MAX, BUILTIN_ORDER_STATUS, CHAT_STATUSES, DATA_FIELDS, DATA_LIST_LINE, DATA_ROWS_MAX, DataFieldsInfo,
   TeamMember, WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
@@ -200,21 +201,58 @@ export function SubscribePanel({ node, set }: { node: WfNode; set: Set }) {
   );
 }
 
-export function TemplatePanel({ node, set }: { node: WfNode; set: Set }) {
-  const params = Object.entries(node.params ?? {}) as [string, string][];
+export function TemplatePanel({ node, doc, set }: { node: WfNode; doc: WorkflowDoc; set: Set }) {
+  const [cat, setCat] = useState<WaCatalogue | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const load = (refresh = false) => {
+    setErr(null);
+    api.waApproved(refresh).then(setCat).catch((e) => setErr((e as Error).message));
+  };
+  useEffect(() => load(), []);
+  const templates = cat?.templates ?? [];
+  const tpl = templates.find((t) => t.name === node.template_name) ?? null;
+  const params = node.params ?? {};
+  const fields = [...variablesIn(doc), "sys.customer_name"].map((v) => ({ key: v, label: v.replace(/^sys\./, "") }));
+  const extra = Object.entries(params).filter(([k]) => tpl && !tpl.variables.includes(k));
   return (
-    <div className="space-y-2">
-      <label className="block space-y-1">
-        <span className="text-xs font-medium text-slate-600">Approved template name</span>
-        <input className="input w-full font-mono" value={node.template_name ?? ""} placeholder="order_ready"
-          onChange={(e) => set({ template_name: e.target.value })} />
+    <div className="space-y-3">
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-600">Approved template</span>
+          <button className="text-[11px] underline" onClick={() => load(true)}>Refresh from WATI</button>
+        </div>
+        <TemplateSelect templates={templates} value={node.template_name ?? ""}
+          onChange={(t) => set({ template_name: t?.name ?? "",
+            params: t ? Object.fromEntries(t.variables.map((v) => [v, params[v] ?? ""])) : {} })} />
         <span className="text-[11px] text-slate-500">
-          The name from the WhatsApp templates page. Meta has to have approved it first.
+          Templates are made and approved in WATI; only approved ones are listed.
         </span>
-      </label>
-      <span className="text-xs font-medium text-slate-600">Values to fill in</span>
-      <PairList pairs={params} keyPlaceholder="name" valuePlaceholder="{company}" addLabel="+ Add a value"
-        onChange={(next) => set({ params: Object.fromEntries(next.filter(([k]) => k)) })} />
+        {cat?.simulated && <div className="text-[11px] text-amber-700">{cat.detail}</div>}
+        {cat && !cat.ok && <div className="text-[11px] text-rose-700">WATI did not list the templates: {cat.detail}</div>}
+        {err && <div className="text-[11px] text-rose-700">{err}</div>}
+      </div>
+      {tpl ? (
+        <>
+          <TemplateValues tpl={tpl} params={params} fields={fields}
+            hint="Type a value, or click a chip to use something the customer answered earlier."
+            onChange={(p) => set({ params: p })} />
+          <TemplateBubble tpl={tpl} params={params} />
+          {extra.length > 0 && (
+            <div className="text-[11px] text-amber-700">
+              Not in this template any more, ignored: {extra.map(([k]) => `{{${k}}}`).join(", ")}.
+              <button className="underline ml-1" onClick={() => set({ params: Object.fromEntries(Object.entries(params).filter(([k]) => tpl.variables.includes(k))) })}>Remove</button>
+            </div>
+          )}
+        </>
+      ) : node.template_name ? (
+        <div className="space-y-1">
+          <div className="text-[11px] text-rose-700">
+            “{node.template_name}” is not an approved template in WATI right now. Choose another, or refresh.
+          </div>
+          <PairList pairs={Object.entries(params) as [string, string][]} keyPlaceholder="name" valuePlaceholder="{company}" addLabel="+ Add a value"
+            onChange={(next) => set({ params: Object.fromEntries(next.filter(([k]) => k)) })} />
+        </div>
+      ) : null}
     </div>
   );
 }

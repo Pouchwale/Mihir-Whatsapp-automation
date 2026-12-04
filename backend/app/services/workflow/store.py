@@ -52,8 +52,10 @@ def examples() -> list[dict]:
         except (OSError, json.JSONDecodeError) as e:
             log.warning("workflow_example_unreadable", file=path.name, error=str(e))
             continue
-        out.append({"key": path.stem, "title": doc.get("title") or path.stem.replace("-", " ").title(),
-                    "description": doc.get("description") or "", "doc": doc})
+        title = doc.pop("title", None) or path.stem.replace("_", " ").replace("-", " ").title()
+        description = doc.pop("description", None) or ""
+        out.append({"key": path.stem, "title": title, "description": description, "doc": doc,
+                    "steps": len(doc.get("nodes") or [])})
     return out
 
 

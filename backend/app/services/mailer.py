@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -87,21 +88,48 @@ def _smtp_send(s, to: str, subject: str, text: str) -> None:
     msg["Subject"] = subject
     msg.set_content(text)
     ctx = ssl.create_default_context()
+    gmail = _is_gmail(s.smtp_host)
+    # Google shows an app password as "abcd efgh ijkl mnop"; it is the 16 letters without the spaces.
+    password = s.smtp_password.replace(" ", "") if gmail else s.smtp_password
     try:
         if s.smtp_security == "ssl":
             with smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, context=ctx, timeout=20) as srv:
                 if s.smtp_user:
-                    srv.login(s.smtp_user, s.smtp_password)
+                    srv.login(s.smtp_user, password)
                 srv.send_message(msg)
         else:
             with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=20) as srv:
                 if s.smtp_security == "starttls":
                     srv.starttls(context=ctx)
                 if s.smtp_user:
-                    srv.login(s.smtp_user, s.smtp_password)
+                    srv.login(s.smtp_user, password)
                 srv.send_message(msg)
     except (smtplib.SMTPException, OSError) as e:
-        raise MailError(f"SMTP: {e}") from e
+        raise MailError(smtp_problem(e, s.smtp_host, s.smtp_port)) from e
+
+
+def _is_gmail(host: str) -> bool:
+    return (host or "").strip().lower() in ("smtp.gmail.com", "smtp.googlemail.com")
+
+
+def smtp_problem(e: Exception, host: str, port: int) -> str:
+    """An SMTP failure in words the owner can act on, with the server's own message at the end."""
+    raw = str(e)[:200]
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        if _is_gmail(host):
+            return ("Gmail refused the sign-in. Use an App password (the 16 letters from "
+                    "myaccount.google.com/apppasswords), not your normal Gmail password, and make sure 2-Step "
+                    f"Verification is on for that Google account. ({raw})")
+        return f"The mail server refused the user name or password. ({raw})"
+    if isinstance(e, smtplib.SMTPSenderRefused):
+        return f"The mail server would not send from this address - the From address must be the account you sign in with. ({raw})"
+    if isinstance(e, (TimeoutError, ConnectionError, OSError)) and not isinstance(e, smtplib.SMTPException):
+        where = f"{host}:{port}"
+        if os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"):
+            return (f"Could not connect to {where}. Render's free plan blocks outgoing email ports (25, 465, 587), "
+                    f"so SMTP and Gmail only work on a paid Render plan. On the free plan use Brevo instead. ({raw})")
+        return f"Could not connect to {where}. Check the server name and port, and that this network allows email. ({raw})"
+    return f"SMTP: {raw}"
 
 
 async def send(to: str, subject: str, text: str, *, topic: str | None = None, settings=None) -> str:

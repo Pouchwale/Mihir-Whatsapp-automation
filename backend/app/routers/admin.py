@@ -560,6 +560,7 @@ async def list_customers(db: AsyncSession = Depends(get_db), q: str | None = Non
     customer_cols = s.customers_custom_columns or []
     so_label = (s.customers_col_so or "").strip() or "SO numbers"
     return [{"phone": c.phone_e164, "code": c.customer_code, "name": c.customer_name, "raw_contact": c.raw_contact, "imported_at": _dt(c.imported_at),
+             "is_test": bool(c.is_test),
              "extra": _labelled(c.extra, customer_cols), "listed_so": json.loads(c.so_numbers or "[]"),
              "so_label": so_label,
              "so_numbers": sorted(so_by_link.get((c.customer_code or "").strip().upper() if code else c.customer_name, []))}
@@ -576,7 +577,7 @@ async def list_orders(db: AsyncSession = Depends(get_db), q: str | None = None, 
     return [{"id": r.id, "so_no": r.so_no, "po_no": r.po_no, "fg_item_code": r.fg_item_code, "customer_name": r.customer_name,
              "customer_code": r.customer_code, "fg_description": r.fg_description,
              "connection_status": r.connection_status, "real_status": r.real_status, "fetched_at": _dt(r.fetched_at),
-             "extra": _labelled(r.extra, order_cols)} for r in rows]
+             "extra": _labelled(r.extra, order_cols), "is_test": bool(r.is_test)} for r in rows]
 
 
 def _labelled(raw: str | None, columns: list[dict]) -> dict[str, str]:

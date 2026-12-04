@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "title": "Complaint",
+  "description": "Takes the order number, what went wrong and the details, tags it and hands it to support.",
+  "start": "q_order",
+  "settings": {},
+  "nodes": [
+    {
+      "id": "q_order",
+      "type": "question",
+      "title": "Which order?",
+      "x": 40,
+      "y": 40,
+      "text": {
+        "en": "Sorry to hear something went wrong. 🙏 Which order is it about? Please type the SO or PO number.",
+        "hi": "असुविधा के लिए खेद है। 🙏 यह किस ऑर्डर के बारे में है? कृपया SO या PO नंबर लिखें।",
+        "gu": "તકલીફ બદલ દિલગીર છીએ. 🙏 આ કયા ઓર્ડર વિશે છે? કૃપા કરીને SO અથવા PO નંબર લખો."
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "order"
+    },
+    {
+      "id": "q_issue",
+      "type": "question",
+      "title": "What went wrong?",
+      "x": 380,
+      "y": 40,
+      "text": {
+        "en": "What is the problem?",
+        "hi": "क्या समस्या है?",
+        "gu": "શું સમસ્યા છે?"
+      },
+      "input": {
+        "kind": "buttons",
+        "options": [
+          {
+            "value": "damaged",
+            "label": {
+              "en": "Damaged / quality",
+              "hi": "खराब / क्वालिटी",
+              "gu": "ખરાબ / ક્વોલિટી"
+            }
+          },
+          {
+            "value": "late",
+            "label": {
+              "en": "Late delivery",
+              "hi": "देर से डिलीवरी",
+              "gu": "મોડી ડિલિવરી"
+            }
+          },
+          {
+            "value": "other",
+            "label": {
+              "en": "Something else",
+              "hi": "कुछ और",
+              "gu": "બીજું કંઈક"
+            }
+          }
+        ]
+      },
+      "store": "issue"
+    },
+    {
+      "id": "q_details",
+      "type": "question",
+      "title": "The details",
+      "x": 720,
+      "y": 40,
+      "text": {
+        "en": "Please describe the problem in a few words. You can also send a photo after this.",
+        "hi": "कृपया कुछ शब्दों में समस्या बताएं। इसके बाद आप फोटो भी भेज सकते हैं।",
+        "gu": "કૃપા કરીને થોડા શબ્દોમાં સમસ્યા જણાવો. આ પછી તમે ફોટો પણ મોકલી શકો છો."
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "details"
+    },
+    {
+      "id": "tag",
+      "type": "tags",
+      "title": "Tag: complaint",
+      "x": 1060,
+      "y": 40,
+      "tags": [
+        "complaint"
+      ],
+      "remove": false
+    },
+    {
+      "id": "thanks",
+      "type": "message",
+      "title": "We have it",
+      "x": 1400,
+      "y": 40,
+      "text": {
+        "en": "Thank you. We have noted your complaint about order {order}. A person from our team will reply here.",
+        "hi": "धन्यवाद। ऑर्डर {order} के बारे में आपकी शिकायत दर्ज कर ली है। हमारी टीम का एक व्यक्ति यहीं जवाब देगा।",
+        "gu": "આભાર. ઓર્ડર {order} વિશેની તમારી ફરિયાદ નોંધી લીધી છે. અમારી ટીમની એક વ્યક્તિ અહીં જ જવાબ આપશે."
+      }
+    },
+    {
+      "id": "assign",
+      "type": "assign",
+      "title": "Give it to Support (set your WATI team)",
+      "x": 1740,
+      "y": 40,
+      "to": "team",
+      "teams": [
+        "Support"
+      ],
+      "email": ""
+    },
+    {
+      "id": "fallback",
+      "type": "end",
+      "title": "Team not reachable",
+      "x": 1740,
+      "y": 380,
+      "text": {
+        "en": "Our team will call you back within working hours.",
+        "hi": "हमारी टीम कामकाजी समय में आपको वापस कॉल करेगी।",
+        "gu": "અમારી ટીમ કામકાજના સમયમાં તમને પાછો કૉલ કરશે."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "q_order",
+      "port": "next",
+      "to": "q_issue"
+    },
+    {
+      "id": "e2",
+      "from": "q_issue",
+      "port": "opt:damaged",
+      "to": "q_details"
+    },
+    {
+      "id": "e3",
+      "from": "q_issue",
+      "port": "opt:late",
+      "to": "q_details"
+    },
+    {
+      "id": "e4",
+      "from": "q_issue",
+      "port": "opt:other",
+      "to": "q_details"
+    },
+    {
+      "id": "e5",
+      "from": "q_details",
+      "port": "next",
+      "to": "tag"
+    },
+    {
+      "id": "e6",
+      "from": "tag",
+      "port": "next",
+      "to": "thanks"
+    },
+    {
+      "id": "e7",
+      "from": "thanks",
+      "port": "next",
+      "to": "assign"
+    },
+    {
+      "id": "e8",
+      "from": "assign",
+      "port": "on_error",
+      "to": "fallback"
+    }
+  ]
+}

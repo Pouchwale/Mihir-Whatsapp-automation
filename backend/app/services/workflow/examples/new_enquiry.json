@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "title": "New enquiry (lead)",
+  "description": "Asks what they need, how many, their name and city, tags the chat and hands it to your sales team.",
+  "start": "q_product",
+  "settings": {},
+  "nodes": [
+    {
+      "id": "q_product",
+      "type": "question",
+      "title": "What do they need?",
+      "x": 40,
+      "y": 40,
+      "text": {
+        "en": "Hello! 👋 Thanks for contacting PouchWale. What are you looking for?",
+        "hi": "नमस्ते! 👋 PouchWale से संपर्क करने के लिए धन्यवाद। आपको क्या चाहिए?",
+        "gu": "નમસ્તે! 👋 PouchWale નો સંપર્ક કરવા બદલ આભાર. તમને શું જોઈએ છે?"
+      },
+      "input": {
+        "kind": "list",
+        "button_text": {
+          "en": "Choose",
+          "hi": "चुनें",
+          "gu": "પસંદ કરો"
+        },
+        "options": [
+          {
+            "value": "standup",
+            "label": {
+              "en": "Stand-up pouch",
+              "hi": "स्टैंड-अप पाउच",
+              "gu": "સ્ટેન્ડ-અપ પાઉચ"
+            }
+          },
+          {
+            "value": "three_side",
+            "label": {
+              "en": "3-side seal pouch",
+              "hi": "3-साइड सील पाउच",
+              "gu": "3-સાઇડ સીલ પાઉચ"
+            }
+          },
+          {
+            "value": "roll",
+            "label": {
+              "en": "Printed roll",
+              "hi": "प्रिंटेड रोल",
+              "gu": "પ્રિન્ટેડ રોલ"
+            }
+          },
+          {
+            "value": "other",
+            "label": {
+              "en": "Something else",
+              "hi": "कुछ और",
+              "gu": "બીજું કંઈક"
+            }
+          }
+        ]
+      },
+      "store": "product"
+    },
+    {
+      "id": "q_qty",
+      "type": "question",
+      "title": "How many?",
+      "x": 380,
+      "y": 40,
+      "text": {
+        "en": "Roughly how many pieces do you need?",
+        "hi": "लगभग कितने पीस चाहिए?",
+        "gu": "આશરે કેટલા પીસ જોઈએ છે?"
+      },
+      "input": {
+        "kind": "text"
+      },
+      "validate": {
+        "type": "number",
+        "min": "1"
+      },
+      "store": "quantity",
+      "max_retries": 2,
+      "invalid_text": {
+        "en": "Please type a number, for example 5000.",
+        "hi": "कृपया एक संख्या लिखें, जैसे 5000.",
+        "gu": "કૃપા કરીને એક સંખ્યા લખો, જેમ કે 5000."
+      }
+    },
+    {
+      "id": "q_name",
+      "type": "question",
+      "title": "Their name",
+      "x": 720,
+      "y": 40,
+      "text": {
+        "en": "What is your name and company name?",
+        "hi": "आपका नाम और कंपनी का नाम क्या है?",
+        "gu": "તમારું નામ અને કંપનીનું નામ શું છે?"
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "name"
+    },
+    {
+      "id": "q_city",
+      "type": "question",
+      "title": "Their city",
+      "x": 1060,
+      "y": 40,
+      "text": {
+        "en": "Which city should we deliver to?",
+        "hi": "डिलीवरी किस शहर में करनी है?",
+        "gu": "ડિલિવરી કયા શહેરમાં કરવાની છે?"
+      },
+      "input": {
+        "kind": "text"
+      },
+      "store": "city"
+    },
+    {
+      "id": "tag",
+      "type": "tags",
+      "title": "Tag: enquiry",
+      "x": 1400,
+      "y": 40,
+      "tags": [
+        "enquiry"
+      ],
+      "remove": false
+    },
+    {
+      "id": "assign",
+      "type": "assign",
+      "title": "Give it to Sales (set your WATI team)",
+      "x": 1740,
+      "y": 40,
+      "to": "team",
+      "teams": [
+        "Sales"
+      ],
+      "email": ""
+    },
+    {
+      "id": "fallback",
+      "type": "end",
+      "title": "Team not reachable",
+      "x": 1740,
+      "y": 380,
+      "text": {
+        "en": "Thank you, {name}! Our sales team will call you soon about {quantity} pieces.",
+        "hi": "धन्यवाद, {name}! हमारी सेल्स टीम {quantity} पीस के लिए जल्द ही आपको कॉल करेगी।",
+        "gu": "આભાર, {name}! અમારી સેલ્સ ટીમ {quantity} પીસ માટે જલ્દી તમને કૉલ કરશે."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "q_product",
+      "port": "opt:standup",
+      "to": "q_qty"
+    },
+    {
+      "id": "e2",
+      "from": "q_product",
+      "port": "opt:three_side",
+      "to": "q_qty"
+    },
+    {
+      "id": "e3",
+      "from": "q_product",
+      "port": "opt:roll",
+      "to": "q_qty"
+    },
+    {
+      "id": "e4",
+      "from": "q_product",
+      "port": "opt:other",
+      "to": "q_qty"
+    },
+    {
+      "id": "e5",
+      "from": "q_qty",
+      "port": "next",
+      "to": "q_name"
+    },
+    {
+      "id": "e6",
+      "from": "q_name",
+      "port": "next",
+      "to": "q_city"
+    },
+    {
+      "id": "e7",
+      "from": "q_city",
+      "port": "next",
+      "to": "tag"
+    },
+    {
+      "id": "e8",
+      "from": "tag",
+      "port": "next",
+      "to": "assign"
+    },
+    {
+      "id": "e9",
+      "from": "assign",
+      "port": "on_error",
+      "to": "fallback"
+    }
+  ]
+}

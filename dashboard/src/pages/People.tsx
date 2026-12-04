@@ -7,7 +7,7 @@ import { Badge, ErrorBox, ago, usePoll } from "../ui";
 const ROLE_NOTE: Record<Role, string> = {
   owner: "Everything, including owners and admins. Signs in with phone + password + code.",
   admin: "Everything except managing owners and admins. Phone + password + code.",
-  agent: "Employee inbox only. User ID + password.",
+  agent: "Old employee account. Employees now reply in WATI, so it can no longer sign in here.",
 };
 
 /** Who may sign in, and as what. */
@@ -24,9 +24,10 @@ export default function People({ me }: { me: UserInfo }) {
       <div className="flex items-end justify-between gap-3">
         <div>
           <h1 className="page-title">People</h1>
-          <p className="page-sub">Everyone who can sign in. Adding an admin, and removing anyone, asks for your password and a one-time code.</p>
+          <p className="page-sub">Owners and admins who can sign in here. Adding an admin, and removing anyone, asks for your password and a one-time code.</p>
+          <p className="text-sm font-semibold text-slate-600 mt-1">Employees do not sign in here - they reply to customers in the WATI dashboard. To let workflows hand chats to them, add them under <b>Live sessions → Your team</b>.</p>
         </div>
-        <button className="btn-primary" onClick={() => setEditing("new")}><Plus className="w-4 h-4" /> Add a person</button>
+        {me.role === "owner" && <button className="btn-primary" onClick={() => setEditing("new")}><Plus className="w-4 h-4" /> Add a person</button>}
       </div>
       <ErrorBox msg={err || list.error} />
       <div className="card !p-0 overflow-x-auto">
@@ -36,17 +37,17 @@ export default function People({ me }: { me: UserInfo }) {
             {(list.data || []).map((u) => (
               <tr key={u.id}>
                 <td className="td font-bold">{u.name}{u.id === me.id && <span className="text-xs text-slate-600"> (you)</span>}</td>
-                <td className="td"><Badge tone={u.role === "agent" ? "blue" : u.role === "owner" ? "violet" : "amber"}>{u.role}</Badge></td>
+                <td className="td"><Badge tone={u.role === "agent" ? "slate" : u.role === "owner" ? "violet" : "amber"}>{u.role === "agent" ? "old employee" : u.role}</Badge></td>
                 <td className="td text-sm">{u.role === "agent" ? <span className="font-mono">{u.username}</span> : <>{u.phone} <span className="text-xs text-slate-600">or {u.username}</span></>}</td>
                 <td className="td text-sm">{u.email || "-"}</td>
                 <td className="td text-sm">{ago(u.last_login_at)}</td>
                 <td className="td">
-                  {!u.active ? <Badge tone="slate">switched off</Badge> : u.locked ? <Badge tone="red">locked</Badge> : <Badge tone="green">active</Badge>}
+                  {!u.active || u.role === "agent" ? <Badge tone="slate">switched off</Badge> : u.locked ? <Badge tone="red">locked</Badge> : <Badge tone="green">active</Badge>}
                   {u.must_change_password && <div className="text-[11px] text-slate-600 mt-1">must set own password</div>}
                 </td>
                 <td className="td whitespace-nowrap text-right space-x-1">
                   {u.locked && <button className="btn-ghost !px-3" title="Unlock" onClick={() => act(() => people.edit(u.id!, { unlock: true }))}><Unlock className="w-4 h-4" /></button>}
-                  <button className="btn-ghost !px-3" title="Edit" onClick={() => setEditing(u)}><UserCog className="w-4 h-4" /></button>
+                  {u.role !== "agent" && <button className="btn-ghost !px-3" title="Edit" onClick={() => setEditing(u)}><UserCog className="w-4 h-4" /></button>}
                   {u.id !== me.id && u.role !== "owner" && (
                     <button className="btn-ghost !px-3" title="Remove access" onClick={() => {
                       if (confirm(`Remove ${u.name}'s access? They are signed out at once.`)) act(() => people.remove(u.id!));
@@ -64,12 +65,12 @@ export default function People({ me }: { me: UserInfo }) {
 
 function PersonForm({ me, person, onClose, onSaved }: { me: UserInfo; person: UserInfo | null; onClose: () => void; onSaved: () => void }) {
   const [v, setV] = useState<UserIn & { active: boolean }>({
-    role: person?.role || "agent", name: person?.name || "", username: person?.username || "", phone: person?.phone || "",
+    role: person?.role || "admin", name: person?.name || "", username: person?.username || "", phone: person?.phone || "",
     email: person?.email || "", password: "", active: person?.active ?? true,
   });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const roles: Role[] = me.role === "owner" ? ["agent", "admin", "owner"] : ["agent"];
+  const roles: Role[] = me.role === "owner" ? ["admin", "owner"] : [];
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true); setErr(null);

@@ -256,7 +256,14 @@ async def run(file_bytes: bytes | None = None, source_desc: str | None = None) -
             if not accepted:
                 raise ValueError("no valid customer rows; keeping existing customers table")
             async with session_scope() as db:
-                await db.execute(delete(Customer))
+                # Test customers (Test data page) stay, unless the list now has a real customer on that number.
+                await db.execute(delete(Customer).where(Customer.is_test.isnot(True)))
+                tests = set((await db.execute(select(Customer.phone_e164).where(Customer.is_test.is_(True)))).scalars())
+                replaced = tests & {c.phone_e164 for c in accepted}
+                if replaced:
+                    await db.execute(delete(Customer).where(Customer.phone_e164.in_(replaced)))
+                    warnings.append(f"{len(replaced)} test customer(s) replaced by a real customer with the same number")
+                    run_row.warnings = json.dumps(warnings, ensure_ascii=False)
                 db.add_all(accepted)
                 run_row.ok = True
                 run_row.finished_at = utcnow()

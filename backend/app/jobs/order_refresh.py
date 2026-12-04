@@ -101,7 +101,7 @@ async def run() -> SyncRun:
                 raise ValueError("source returned 0 usable rows; keeping last good cache")
             now = utcnow()
             async with session_scope() as db:
-                await db.execute(delete(OrderCache))
+                await db.execute(delete(OrderCache).where(OrderCache.is_test.isnot(True)))  # test orders stay
                 db.add_all(
                     OrderCache(so_no=r.so_no, po_no=r.po_no, fg_item_code=r.fg_item_code,
                                fg_description=r.fg_description, customer_name=r.customer_name,

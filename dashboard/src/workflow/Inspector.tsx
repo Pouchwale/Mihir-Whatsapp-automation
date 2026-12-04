@@ -191,7 +191,7 @@ export default function Inspector({ doc, node, lang, issues, readOnly, onChange,
         {node.type === "assign" && <AssignPanel node={node} set={set} />}
         {node.type === "chat_status" && <StatusPanel node={node} set={set} />}
         {node.type === "subscribe" && <SubscribePanel node={node} set={set} />}
-        {node.type === "template" && <TemplatePanel node={node} set={set} />}
+        {node.type === "template" && <TemplatePanel node={node} doc={doc} set={set} />}
         {node.type === "jump" && <JumpPanel node={node} set={set} />}
         {node.type === "api_request" && <ApiPanel node={node} doc={doc} set={set} />}
         {node.type === "data" && <DataPanel node={node} doc={doc} set={set} />}
