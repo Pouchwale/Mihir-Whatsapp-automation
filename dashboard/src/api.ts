@@ -145,11 +145,15 @@ export const api = {
   // --- Meta-approved WhatsApp templates (made and approved in WATI; here they are only used) ---
   waTemplates: (refresh = false) => req<WaCatalogue>(`/wa-templates${refresh ? "?refresh=true" : ""}`),
   waApproved: (refresh = false) => req<WaCatalogue>(`/wa-templates/approved${refresh ? "?refresh=true" : ""}`),
-  waSend: (phone: string, t: WaSendIn) =>
-    req<{ ok: boolean; detail: string }>("/wa-templates/send", { method: "POST", body: JSON.stringify({ ...t, phone }) }),
+  waSend: (phone: string, t: WaSendIn, order_id?: number | null) =>
+    req<{ ok: boolean; detail: string }>("/wa-templates/send", { method: "POST", body: JSON.stringify({ ...t, phone, order_id: order_id ?? null }) }),
+  waFields: () => req<WaFields>("/wa-templates/fields"),
+  waCustomerOrders: (phone: string) =>
+    req<{ customer: { phone: string; name: string; code: string } | null; orders: WaOrderLine[] }>(`/wa-templates/orders?phone=${encodeURIComponent(phone)}`),
+  waOrders: (q: string) => req<{ orders: WaOrderLine[]; total: number }>(`/wa-templates/orders?q=${encodeURIComponent(q)}`),
   waRecipients: () => req<{ phone: string; name: string; code: string }[]>("/wa-templates/recipients"),
-  waBroadcast: (t: WaSendIn, phones: string[]) =>
-    req<{ ok: boolean; id: number }>("/wa-templates/broadcasts", { method: "POST", body: JSON.stringify({ ...t, phones }) }),
+  waBroadcast: (t: WaSendIn, phones: string[], orders: number[] = []) =>
+    req<{ ok: boolean; id: number }>("/wa-templates/broadcasts", { method: "POST", body: JSON.stringify({ ...t, phones, orders }) }),
   waBroadcasts: () => req<WaBroadcast[]>("/wa-templates/broadcasts"),
   waBroadcastDetail: (id: number) => req<WaBroadcast>(`/wa-templates/broadcasts/${id}`),
   waBroadcastStop: (id: number) => req<{ ok: boolean }>(`/wa-templates/broadcasts/${id}/stop`, { method: "POST" }),
@@ -296,10 +300,18 @@ export interface WaTemplate {
   buttons: WaTemplateButton[];
   /** the {{...}} values to fill in on every send, in reading order */
   variables: string[];
+  /** WATI's own name for a numbered value, e.g. {"1": "name", "2": "ItemCode"} */
+  labels?: Record<string, string>;
+}
+export interface WaField { key: string; label: string }
+export interface WaFields { customer: WaField[]; order: WaField[] }
+export interface WaOrderLine {
+  id: number; so_no: string; po_no: string; fg_item_code: string; fg_description: string; real_status: string;
+  customer_name: string; is_test: boolean; numbers?: number;
 }
 export interface WaCatalogue { ok: boolean; simulated?: boolean; detail?: string; templates: WaTemplate[]; waba_id_set?: boolean }
 export interface WaSendIn { name: string; language?: string; params: Record<string, string> }
-export interface WaBroadcastResult { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string }
+export interface WaBroadcastResult { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string; so_no?: string }
 export interface WaBroadcast {
   id: number; template: string; language: string; status: "running" | "done" | "stopped" | "interrupted";
   total: number; sent: number; failed: number; skipped: number; created_by: string | null;

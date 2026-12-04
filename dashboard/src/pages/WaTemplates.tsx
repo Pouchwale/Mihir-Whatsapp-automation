@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { RefreshCw, Search, Send, Square, Users, X } from "lucide-react";
-import { api, system, type WaBroadcast, type WaTemplate } from "../api";
+import { api, system, type WaBroadcast, type WaOrderLine, type WaTemplate } from "../api";
 import { Badge, Empty, ErrorBox, fmt, usePoll } from "../ui";
-import { CUSTOMER_FIELDS, TemplateBubble, TemplateValues, sampleValues } from "../waTemplateParts";
+import { TemplateBubble, TemplateValues, guessParams, pickedField, sampleValues, usesOrder } from "../waTemplateParts";
 
 const CATEGORY_TONE: Record<string, string> = { UTILITY: "blue", MARKETING: "violet", AUTHENTICATION: "amber" };
 const STATE_TONE: Record<string, string> = { running: "blue", done: "green", stopped: "amber", interrupted: "red" };
@@ -102,6 +102,18 @@ export default function WaTemplates() {
 }
 
 // ---------------- sending ----------------
+/** 98765 43210 / 09876543210 / +91 98765 43210 -> 919876543210; "" when it is not a full number yet. */
+function e164(raw: string): string {
+  let d = raw.replace(/\D/g, "");
+  if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  if (d.length === 10) d = `91${d}`;
+  return d.length === 12 && d.startsWith("91") ? d : "";
+}
+
+function orderText(o: WaOrderLine): string {
+  return [`SO ${o.so_no}`, o.fg_item_code, o.fg_description, o.real_status && `· ${o.real_status}`].filter(Boolean).join("  ");
+}
+
 function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
   tpl: WaTemplate; mode: "one" | "many"; onMode: (m: "one" | "many") => void; onClose: () => void; onStarted: () => void;
 }) {
@@ -112,9 +124,37 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
   const [err, setErr] = useState<string | null>(null);
   const bot = usePoll(() => system.bot(), 0);
   const people = usePoll(() => api.waRecipients(), 0);
+  const fieldList = usePoll(() => api.waFields(), 0);
+  const fields = fieldList.data ?? null;
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [pasted, setPasted] = useState("");
   const [find, setFind] = useState("");
+  // one number: who it is and which of their orders the message is about
+  const [mine, setMine] = useState<{ customer: { phone: string; name: string; code: string } | null; orders: WaOrderLine[] } | null>(null);
+  const [orderId, setOrderId] = useState<number | null>(null);
+  // many: order lines to tick when the values use order details
+  const [lines, setLines] = useState<{ orders: WaOrderLine[]; total: number } | null>(null);
+  const [ticked, setTicked] = useState<Set<number>>(new Set());
+
+  // values whose name says what they are start with that field picked
+  useEffect(() => { if (fields) setParams((p) => ({ ...guessParams(tpl, fields), ...p })); }, [fields, tpl]);
+
+  const needsOrder = usesOrder(params, fields);
+  const number = e164(phone);
+  useEffect(() => {
+    setMine(null); setOrderId(null);
+    if (!number) return;
+    const t = setTimeout(() => api.waCustomerOrders(number).then((r) => {
+      setMine(r);
+      if (r.orders.length === 1) setOrderId(r.orders[0].id);
+    }).catch(() => setMine(null)), 250);
+    return () => clearTimeout(t);
+  }, [number]);
+  useEffect(() => {
+    if (mode !== "many" || !needsOrder) return;
+    const t = setTimeout(() => api.waOrders(find).then(setLines).catch((e) => setErr((e as Error).message)), 250);
+    return () => clearTimeout(t);
+  }, [mode, needsOrder, find]);
 
   const gaps = tpl.variables.filter((v) => !params[v]?.trim());
   const pastedList = pasted.split(/[\s,;]+/).map((s) => s.trim()).filter((s) => s.replace(/\D/g, "").length >= 8);
@@ -123,25 +163,41 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
     !find.trim() || `${p.name} ${p.code} ${p.phone}`.toLowerCase().includes(find.trim().toLowerCase())), [people.data, find]);
   const offline = bot.data?.mode === "offline";
   const testNumbers = bot.data?.test_numbers ?? [];
+  const order = mine?.orders.find((o) => o.id === orderId) ?? null;
+  const real: Record<string, string> = mode === "one" && mine?.customer
+    ? { customer_name: mine.customer.name, customer_code: mine.customer.code, phone: mine.customer.phone,
+        ...(order ? { so_no: order.so_no, po_no: order.po_no, fg_item_code: order.fg_item_code,
+          fg_description: order.fg_description, real_status: order.real_status } : {}) }
+    : {};
+  const tickedReach = (lines?.orders ?? []).filter((o) => ticked.has(o.id)).reduce((n, o) => n + (o.numbers ?? 0), 0);
+  // a picked detail this customer / order does not have (e.g. no item description)
+  const labelOf = (k: string) => [...(fields?.customer ?? []), ...(fields?.order ?? [])].find((f) => f.key === k)?.label ?? k;
+  const emptyReal = Object.keys(real).length ? tpl.variables.filter((v) => {
+    const f = pickedField(params[v]);
+    return f && f in real && !real[f].trim();
+  }) : [];
+  const blockOne = busy || !number || gaps.length > 0 || (needsOrder && !orderId) || emptyReal.length > 0;
 
   const run = async (fn: () => Promise<string>) => {
     setBusy(true); setMsg(null); setErr(null);
     try { setMsg(await fn()); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-  const sendOne = (to: string) => run(async () => (await api.waSend(to, { name: tpl.name, language: tpl.language, params })).detail);
+  const sendOne = () => run(async () => (await api.waSend(phone, { name: tpl.name, language: tpl.language, params }, needsOrder ? orderId : null)).detail);
   const sendMany = () => {
-    const note = offline
-      ? `\n\nThe bot is OFFLINE: only your test numbers will get it; everyone else is skipped.`
-      : "";
-    if (!confirm(`Send “${tpl.name}” to ${recipients.length} number${recipients.length === 1 ? "" : "s"}?${note}\n\nEach one is a paid WhatsApp conversation.`)) return;
+    const count = needsOrder ? `${ticked.size} order line${ticked.size === 1 ? "" : "s"} (${tickedReach} number${tickedReach === 1 ? "" : "s"})`
+      : `${recipients.length} number${recipients.length === 1 ? "" : "s"}`;
+    const note = offline ? `\n\nThe bot is OFFLINE: only your test numbers will get it; everyone else is skipped.` : "";
+    if (!confirm(`Send “${tpl.name}” to ${count}?${note}\n\nEach one is a paid WhatsApp conversation.`)) return;
     run(async () => {
-      await api.waBroadcast({ name: tpl.name, language: tpl.language, params }, recipients);
+      if (needsOrder) await api.waBroadcast({ name: tpl.name, language: tpl.language, params }, [], [...ticked]);
+      else await api.waBroadcast({ name: tpl.name, language: tpl.language, params }, recipients);
       onStarted();
-      setChosen(new Set()); setPasted("");
+      setChosen(new Set()); setPasted(""); setTicked(new Set());
       return "Started. Progress shows under Broadcasts below - you can leave this page.";
     });
   };
   const toggle = (p: string) => setChosen((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
+  const tick = (id: number) => setTicked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   return (
     <div className="card space-y-4 border-pw-pink">
@@ -158,19 +214,67 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
 
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="space-y-4">
-          <TemplateValues tpl={tpl} params={params} onChange={setParams}
-            fields={mode === "many" ? CUSTOMER_FIELDS : []}
-            hint={mode === "many" ? "Type a value, or click a chip to put in each customer's own detail (filled in per customer)." : undefined} />
+          <TemplateValues tpl={tpl} params={params} onChange={setParams} pick={fields}
+            hint={fields ? "Pick what goes in each value - it is filled in from each customer's own details and order. Choose “Type it myself” for fixed text." : undefined} />
 
           {mode === "one" ? (
             <div className="space-y-2">
-              <div className="text-xs font-extrabold uppercase tracking-[0.04em]">WhatsApp number</div>
-              <div className="flex gap-2">
-                <input className="input flex-1" placeholder="e.g. 9876543210 or 919876543210" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                <button className="btn-primary" disabled={busy || !phone.trim() || gaps.length > 0} onClick={() => sendOne(phone)}>
-                  <Send className="w-4 h-4" /> Send</button>
-              </div>
+              <div className="text-xs font-extrabold uppercase tracking-[0.04em]">Customer</div>
+              <input className="input w-full" list="wa-customers" placeholder="Type a name or a number, e.g. 9876543210"
+                value={phone} onChange={(e) => {
+                  const v = e.target.value;
+                  const hit = (people.data ?? []).find((p) => `${p.name} · ${p.phone}` === v);
+                  setPhone(hit ? hit.phone : v);
+                }} />
+              <datalist id="wa-customers">
+                {(people.data ?? []).slice(0, 1000).map((p) => <option key={p.phone} value={`${p.name} · ${p.phone}`} />)}
+              </datalist>
+              {number && mine && (mine.customer
+                ? <p className="text-xs font-bold text-green-800">{mine.customer.name}{mine.customer.code ? ` (${mine.customer.code})` : ""} - {mine.orders.length} order line{mine.orders.length === 1 ? "" : "s"}</p>
+                : <p className="text-xs font-bold text-orange-800">This number is not in your customer list{needsOrder ? ", so it has no orders to send about" : " - customer details stay empty"}.</p>)}
+              {needsOrder && mine?.customer && (
+                <div className="space-y-1">
+                  <div className="text-xs font-extrabold uppercase tracking-[0.04em]">Which order</div>
+                  {mine.orders.length ? (
+                    <select className="input w-full" value={orderId ?? ""} onChange={(e) => setOrderId(e.target.value ? Number(e.target.value) : null)}>
+                      <option value="">Choose the order line this message is about…</option>
+                      {mine.orders.map((o) => <option key={o.id} value={o.id}>{orderText(o)}</option>)}
+                    </select>
+                  ) : <p className="text-xs font-bold text-orange-800">No orders for this customer in the order table right now.</p>}
+                </div>
+              )}
+              <button className="btn-primary" disabled={blockOne} onClick={sendOne}><Send className="w-4 h-4" /> Send</button>
               <p className="text-xs font-semibold text-slate-600">A send you make here goes out even while the bot is offline.</p>
+            </div>
+          ) : needsOrder ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-extrabold uppercase tracking-[0.04em]">Order lines ({ticked.size} ticked)</div>
+                <div className="flex gap-2 text-xs font-bold">
+                  <button className="underline" onClick={() => setTicked(new Set([...ticked, ...(lines?.orders ?? []).filter((o) => o.numbers).map((o) => o.id)]))}>
+                    Tick all {find ? "found" : "shown"} ({(lines?.orders ?? []).filter((o) => o.numbers).length})</button>
+                  <button className="underline" onClick={() => setTicked(new Set())}>Clear</button>
+                </div>
+              </div>
+              <p className="text-xs font-semibold text-slate-600">The values use order details, so you choose order lines: each one goes to its customer's number(s) with that order's details.</p>
+              <input className="input w-full !h-9" placeholder="Find by customer, SO, item or status…" value={find} onChange={(e) => setFind(e.target.value)} />
+              <div className="border-2 border-ink rounded-lg max-h-72 overflow-y-auto">
+                {(lines?.orders ?? []).map((o) => (
+                  <label key={o.id} className={`flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 text-sm ${o.numbers ? "cursor-pointer hover:bg-slate-50" : "opacity-50"}`}
+                    title={o.numbers ? "" : "No WhatsApp number in the customer list for this customer"}>
+                    <input type="checkbox" disabled={!o.numbers} checked={ticked.has(o.id)} onChange={() => tick(o.id)} />
+                    <span className="flex-1 min-w-0">
+                      <span className="font-bold">{o.customer_name || "(no customer)"}</span>
+                      <span className="block text-xs text-slate-600 truncate">{orderText(o)}</span>
+                    </span>
+                    <span className="text-[11px] text-slate-600 whitespace-nowrap">{o.numbers ? `${o.numbers} number${o.numbers === 1 ? "" : "s"}` : "no number"}</span>
+                  </label>
+                ))}
+                {!lines?.orders.length && <div className="px-3 py-4 text-sm text-slate-600">{lines ? "No order lines found." : "Loading…"}</div>}
+              </div>
+              {lines && lines.orders.length < lines.total && !find && (
+                <p className="text-[11px] font-semibold text-slate-600">Showing {lines.orders.length} of {lines.total} lines - search to narrow down.</p>
+              )}
             </div>
           ) : (
             <div className="space-y-2">
@@ -201,7 +305,10 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
 
         <div className="space-y-3">
           <div className="text-xs font-extrabold uppercase tracking-[0.04em]">What the customer sees</div>
-          <TemplateBubble tpl={tpl} params={sampleValues(params)} />
+          <TemplateBubble tpl={tpl} params={sampleValues(params, real)} />
+          <p className="text-[11px] font-semibold text-slate-600">
+            {Object.keys(real).length ? "With this customer's real details." : "With example details - each customer gets their own."}
+          </p>
           {mode === "many" && (
             <>
               {offline ? (
@@ -210,21 +317,33 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
                 </div>
               ) : (
                 <div className="rounded-xl border-2 border-ink bg-orange-50 px-3 py-2 text-sm font-semibold">
-                  The bot is LIVE: every ticked customer gets this message. Send yourself a test first.
+                  The bot is LIVE: every ticked {needsOrder ? "order's customer" : "customer"} gets this message. Send yourself a test first{needsOrder ? " (To one number, with a test customer from Data → Test data)" : ""}.
                 </div>
               )}
-              <div className="flex flex-wrap gap-2 items-center">
-                <input className="input w-48 !h-9" placeholder="Test to my number" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                <button className="btn-ghost" disabled={busy || !phone.trim() || gaps.length > 0}
-                  title="Customer details are filled in from this number's customer record, if it has one"
-                  onClick={() => sendOne(phone)}>Send a test</button>
-              </div>
-              <button className="btn-primary w-full" disabled={busy || !recipients.length || gaps.length > 0} onClick={sendMany}>
-                <Users className="w-4 h-4" /> Send to {recipients.length} number{recipients.length === 1 ? "" : "s"}</button>
+              {!needsOrder && (
+                <div className="flex flex-wrap gap-2 items-center">
+                  <input className="input w-48 !h-9" placeholder="Test to my number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <button className="btn-ghost" disabled={busy || !number || gaps.length > 0}
+                    title="Customer details are filled in from this number's customer record, if it has one"
+                    onClick={sendOne}>Send a test</button>
+                </div>
+              )}
+              <button className="btn-primary w-full" disabled={busy || gaps.length > 0 || (needsOrder ? !ticked.size : !recipients.length)} onClick={sendMany}>
+                <Users className="w-4 h-4" /> {needsOrder
+                  ? `Send about ${ticked.size} order line${ticked.size === 1 ? "" : "s"} (${tickedReach} number${tickedReach === 1 ? "" : "s"})`
+                  : `Send to ${recipients.length} number${recipients.length === 1 ? "" : "s"}`}</button>
             </>
           )}
           {gaps.length > 0 && (
-            <p className="text-xs font-bold text-orange-800">Fill in {gaps.map((g) => `{{${g}}}`).join(", ")} to send.</p>
+            <p className="text-xs font-bold text-orange-800">Choose what goes in {gaps.map((g) => `{{${g}}}`).join(", ")} to send.</p>
+          )}
+          {mode === "one" && emptyReal.length > 0 && (
+            <p className="text-xs font-bold text-orange-800">
+              {emptyReal.map((v) => `{{${v}}} (${labelOf(pickedField(params[v]))})`).join(", ")} would be empty for this
+              {order ? " order" : " customer"} - pick something else or “Type it myself”.</p>
+          )}
+          {mode === "one" && needsOrder && number && mine?.customer && !orderId && mine.orders.length > 0 && (
+            <p className="text-xs font-bold text-orange-800">Choose which order this message is about.</p>
           )}
           {msg && <div className="rounded-lg bg-green-50 border-2 border-green-700 px-3 py-2 text-sm font-bold text-green-800">{msg}</div>}
           <ErrorBox msg={err} />
@@ -294,6 +413,7 @@ function BroadcastDetail({ id }: { id: number }) {
           <div key={i} className="flex gap-3 text-xs py-1 border-b border-slate-200">
             <span className="font-mono w-28">{r.phone}</span>
             <span className="w-40 truncate font-semibold">{r.name}</span>
+            {r.so_no && <span className="font-mono w-20">SO {r.so_no}</span>}
             <Badge tone={r.state === "sent" ? "green" : r.state === "skipped" ? "amber" : "red"}>{r.state}</Badge>
             <span className="text-slate-700">{r.error}</span>
           </div>

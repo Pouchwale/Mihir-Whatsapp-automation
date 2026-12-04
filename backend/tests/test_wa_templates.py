@@ -193,7 +193,7 @@ async def test_simulation_mode_shows_examples_and_says_so():
     async with await client() as c:
         r = (await c.get("/admin/api/wa-templates", headers=H)).json()
     assert r["ok"] is True and r["simulated"] is True and "EXAMPLE" in r["detail"]
-    assert {t["name"] for t in r["templates"]} == {"order_update", "payment_reminder"}
+    assert {t["name"] for t in r["templates"]} == {"order_update", "payment_reminder", "order_status_update"}
 
 
 @pytest.mark.asyncio
@@ -326,4 +326,99 @@ async def test_a_customer_detail_that_is_empty_is_not_sent_blank():
     async with session_scope() as db:
         r = await wa_send.send(db, "9999900077", tpl, {"name": "{customer_name}", "order_no": "1", "status": "x"},
                                broadcast="t", by_person=True)
-    assert r["state"] == "failed" and "customer_name" in r["error"]
+    assert r["state"] == "failed" and "no customer name" in r["error"]
+
+
+# ---------------- filling values from a customer's own order ----------------
+NUMBERED = {"id": "9", "name": "status_update", "status": "APPROVED",
+            "body": "Dear {{1}}, item {{2}} ({{3}}) is now {{4}}.",
+            "customParams": [{"paramName": "name"}, {"paramName": "ItemCode"},
+                             {"paramName": "ItemDescription"}, {"paramName": "OrderStatus"}]}
+PICKED = {"1": "{customer_name}", "2": "{fg_item_code}", "3": "{fg_description}", "4": "{real_status}"}
+
+
+def test_wati_names_for_numbered_values_are_labels_not_extra_values():
+    from app.services.wa_send import summarise
+
+    t = summarise(NUMBERED)
+    assert t["variables"] == ["1", "2", "3", "4"]
+    assert t["labels"] == {"1": "name", "2": "ItemCode", "3": "ItemDescription", "4": "OrderStatus"}
+
+
+async def _order_of(phone: str):
+    from app.db import session_scope
+    from app.services import verify
+
+    async with session_scope() as db:
+        rows = await verify.customer_orders(db, await verify.find_customer(db, phone))
+        return rows[0]
+
+
+@pytest.mark.asyncio
+async def test_a_template_is_filled_from_the_chosen_order(live_wati):
+    from tests.flow import CUSTOMER_NAME, MEHTA
+
+    row = await _order_of(MEHTA)
+    async with await client() as c:
+        mine = (await c.get(f"/admin/api/wa-templates/orders?phone={MEHTA[2:]}", headers=H)).json()
+        assert mine["customer"]["name"] == CUSTOMER_NAME[MEHTA] and len(mine["orders"]) == 3
+        fields = (await c.get("/admin/api/wa-templates/fields", headers=H)).json()
+        assert {"real_status", "fg_item_code", "so_no"} <= {f["key"] for f in fields["order"]}
+        with respx.mock() as mock:
+            mock.get(url__startswith=LIST).mock(return_value=Response(200, json={"result": [NUMBERED]}))
+            send = mock.post(url__startswith=f"{BASE}/api/v1/sendTemplateMessage").mock(
+                return_value=Response(200, json={"result": True}))
+            r = await c.post("/admin/api/wa-templates/send", headers=H, json={
+                "phone": MEHTA, "name": "status_update", "params": PICKED, "order_id": row.id})
+    assert r.status_code == 200, r.text
+    assert f"SO {row.so_no}" in r.json()["detail"]
+    sent = {p["name"]: p["value"] for p in json.loads(send.calls[0].request.content)["parameters"]}
+    assert sent["1"] == sent["name"] == CUSTOMER_NAME[MEHTA]
+    assert sent["2"] == sent["ItemCode"] == row.fg_item_code
+    assert sent["4"] == sent["OrderStatus"] == row.real_status
+
+
+@pytest.mark.asyncio
+async def test_order_details_need_an_order_of_that_very_customer(live_wati):
+    from tests.flow import MEHTA, SHREE
+
+    someone_elses = await _order_of(SHREE)
+    async with await client() as c:
+        with respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=LIST).mock(return_value=Response(200, json={"result": [NUMBERED]}))
+            send = mock.post(url__startswith=f"{BASE}/api/v1/sendTemplateMessage")
+            r = await c.post("/admin/api/wa-templates/send", headers=H, json={
+                "phone": MEHTA, "name": "status_update", "params": PICKED, "order_id": someone_elses.id})
+            assert r.status_code == 400 and "not this number's order" in r.json()["detail"]
+            r = await c.post("/admin/api/wa-templates/send", headers=H, json={
+                "phone": MEHTA, "name": "status_update", "params": PICKED})
+            assert r.status_code == 400 and "which order" in r.json()["detail"]
+    assert send.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_broadcast_about_order_lines_reaches_each_lines_customer(monkeypatch):
+    import asyncio
+
+    from app.services import bot_mode, wa_send
+    from tests.flow import MEHTA, SHREE
+
+    monkeypatch.setattr(wa_send, "GAP_SECONDS", 0)
+    monkeypatch.setitem(bot_mode._state, "mode", "live")
+    a, b = await _order_of(MEHTA), await _order_of(SHREE)
+    params = {"1": "{customer_name}", "2": "{so_no}", "3": "{real_status}"}
+    async with await client() as c:
+        r = await c.post("/admin/api/wa-templates/broadcasts", headers=H, json={
+            "name": "payment_reminder", "params": params, "phones": [MEHTA]})
+        assert r.status_code == 400, "order details without order lines are refused"
+        r = await c.post("/admin/api/wa-templates/broadcasts", headers=H, json={
+            "name": "payment_reminder", "params": params, "orders": [a.id, b.id]})
+        assert r.status_code == 200, r.text
+        bid = r.json()["id"]
+        for _ in range(100):
+            d = (await c.get(f"/admin/api/wa-templates/broadcasts/{bid}", headers=H)).json()
+            if d["status"] != "running":
+                break
+            await asyncio.sleep(0.05)
+    got = {(x["phone"], x.get("so_no")) for x in d["results"] if x["state"] == "sent"}
+    assert (MEHTA, a.so_no) in got and (SHREE, b.so_no) in got

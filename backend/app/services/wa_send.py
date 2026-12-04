@@ -6,7 +6,8 @@ written in the last 24 hours.
 
 Values: each {{variable}} of a template gets a value per send. A value may use the customer's own
 details - {customer_name}, {customer_code}, {phone} and any added column - which are filled in for
-each customer, so one broadcast greets everybody by their own name.
+each customer, so one broadcast greets everybody by their own name. It may also use an order line's
+details - {so_no}, {fg_item_code}, {real_status} ... - when the send names an order of that customer.
 
 Bot OFFLINE: a broadcast reaches test numbers only (the rest are "skipped"), exactly like the bot's
 own replies. A single send that a person makes from the inbox or the templates page goes out anyway,
@@ -20,13 +21,14 @@ import re
 import time
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import Customer, MessageLog, TemplateBroadcast, utcnow
+from .. import columns
+from ..models import Customer, MessageLog, OrderCache, TemplateBroadcast, utcnow
 from ..utils.phone import normalize_phone
-from . import activity, bot_mode
+from . import activity, bot_mode, verify
 from .wati import WatiError, WatiRejected, wati
 
 log = structlog.get_logger()
@@ -47,6 +49,12 @@ EXAMPLES = [
     {"id": "example-2", "name": "payment_reminder", "status": "APPROVED", "category": "UTILITY", "language": "en",
      "body": "Dear {{1}}, a payment of Rs {{2}} for invoice {{3}} is due. Please ignore if already paid.",
      "footer": "", "header": None, "buttons": []},
+    {"id": "example-3", "name": "order_status_update", "status": "APPROVED", "category": "UTILITY", "language": "en",
+     "body": "Dear {{1}},\n\nHere is the latest update on your order:\n\nItem Code: {{2}}\nItem Description: {{3}}\n"
+             "Current Order Status: {{4}}\n\nThank you for choosing PouchWale.",
+     "customParams": [{"paramName": "name"}, {"paramName": "ItemCode"}, {"paramName": "ItemDescription"},
+                      {"paramName": "OrderStatus"}],
+     "footer": "PouchWale", "header": None, "buttons": []},
 ]
 
 _VAR = re.compile(r"\{\{([A-Za-z0-9_]{1,40})\}\}")
@@ -72,7 +80,15 @@ def summarise(t: dict) -> dict:
     custom = [str(p.get("paramName") or p.get("param_name") or "") for p in (t.get("customParams") or t.get("custom_params") or [])
               if isinstance(p, dict)]
     variables = variables_of(body)
-    variables += [v for v in custom if v and v not in variables]
+    custom = [v for v in custom if v]
+    labels: dict[str, str] = {}
+    if variables and all(v.isdigit() for v in variables) and len(custom) == len(variables) \
+            and not any(c.isdigit() for c in custom):
+        # WATI keeps a name per position ({{1}} is "name", {{2}} "ItemCode" ...). They are one value
+        # each, not extra ones: show the name beside the number and send the value under both.
+        labels = dict(zip(variables, custom))
+    else:
+        variables += [v for v in custom if v not in variables]
 
     header = t.get("header")
     if isinstance(header, dict):
@@ -104,6 +120,7 @@ def summarise(t: dict) -> dict:
         "header": header,
         "buttons": buttons,
         "variables": variables,
+        "labels": labels,
         "last_modified": t.get("last_modified") or t.get("lastModified") or "",
         "feedback": t.get("feedback") or t.get("rejectedReason") or "",
     }
@@ -117,7 +134,7 @@ async def catalogue(force: bool = False) -> dict:
         return _cache["data"]
     if get_settings().wati_mocked:
         data = {"ok": True, "simulated": True, "templates": [summarise(t) for t in EXAMPLES],
-                "detail": "WATI is in simulation mode, so these are two EXAMPLE templates to try the screens "
+                "detail": "WATI is in simulation mode, so these are EXAMPLE templates to try the screens "
                           "with. Connect WATI to see your own approved templates."}
     else:
         try:
@@ -152,6 +169,59 @@ def customer_values(phone: str, c: Customer | None) -> dict[str, str]:
     return values
 
 
+ORDER_FIELDS = (("so_no", "SO number"), ("po_no", "PO number"), ("fg_item_code", "Item code"),
+                ("fg_description", "Item description"), ("real_status", "Order status"))
+CUSTOMER_FIELDS = (("customer_name", "Customer name"), ("customer_code", "Customer code"), ("phone", "WhatsApp number"))
+
+
+def fields() -> dict[str, list[dict]]:
+    """What a template value can be filled with, for the dashboard's pickers: the standard fields and
+    the columns the owner added to each data set."""
+    s = get_settings()
+    return {"customer": [{"key": k, "label": lbl} for k, lbl in CUSTOMER_FIELDS]
+            + [{"key": c["key"], "label": c["label"]} for c in s.customers_custom_columns],
+            "order": [{"key": k, "label": lbl} for k, lbl in ORDER_FIELDS]
+            + [{"key": c["key"], "label": c["label"]} for c in s.orders_custom_columns]}
+
+
+def _label(key: str) -> str:
+    f = fields()
+    return next((x["label"] for x in f["customer"] + f["order"] if x["key"] == key), key)
+
+
+def order_keys() -> set[str]:
+    return {f["key"] for f in fields()["order"]}
+
+
+def order_values(row: OrderCache | None) -> dict[str, str]:
+    if row is None:
+        return {}
+    values = {k: str(getattr(row, k) or "") for k, _ in ORDER_FIELDS}
+    extra = columns.read_extra(row.extra, columns.keys_of(get_settings().orders_custom_columns))
+    values.update({k: str(v or "") for k, v in extra.items() if k not in values})
+    return values
+
+
+def uses_order(params: dict[str, str]) -> bool:
+    keys = order_keys()
+    return any(f in keys for v in (params or {}).values() for f in _FIELD.findall(str(v)))
+
+
+def order_line(r: OrderCache) -> dict:
+    return {"id": r.id, "so_no": r.so_no, "po_no": r.po_no or "", "fg_item_code": r.fg_item_code or "",
+            "fg_description": r.fg_description or "", "real_status": r.real_status or "",
+            "customer_name": r.customer_name or "", "is_test": bool(r.is_test)}
+
+
+def wati_params(tpl: dict, params: dict[str, str]) -> dict[str, str]:
+    """The values as WATI is sent them: a numbered value also goes under WATI's own name for it."""
+    out = dict(params)
+    for num, name in (tpl.get("labels") or {}).items():
+        if num in params and name not in out:
+            out[name] = params[num]
+    return out
+
+
 def fill(text: str, values: dict[str, str]) -> str:
     """{customer_name} -> the customer's name. Unknown {words} are left as typed."""
     return _FIELD.sub(lambda m: values.get(m.group(1), m.group(0)), text or "")
@@ -166,28 +236,44 @@ def missing(tpl: dict, params: dict[str, str]) -> list[str]:
 
 
 # ---------------- sending ----------------
-async def send(db, phone: str, tpl: dict, raw_params: dict[str, str], *, broadcast: str, by_person: bool) -> dict:
+async def send(db, phone: str, tpl: dict, raw_params: dict[str, str], *, broadcast: str, by_person: bool,
+               order_id: int | None = None) -> dict:
     """Send one template to one number: {"state": sent|skipped|failed, "error", "phone", "name"}.
-    Never raises. Writes the chat log; the caller writes the activity log."""
+    `order_id` is the order line whose details fill {so_no}, {real_status} ...; it must be this
+    number's own order. Never raises. Writes the chat log; the caller writes the activity log."""
     norm = normalize_phone(phone)
     if not norm.ok:
         return {"phone": str(phone), "name": "", "state": "failed", "error": f"Not a phone number ({norm.reason})."}
     phone = norm.phone
     c = await db.get(Customer, phone)
-    params = {k: fill(str(v), customer_values(phone, c)).strip() for k, v in (raw_params or {}).items()}
-    out = {"phone": phone, "name": c.customer_name if c else "", "state": "failed", "error": ""}
+    out = {"phone": phone, "name": c.customer_name if c else "", "state": "failed", "error": "", "order_id": order_id}
+    order = None
+    if order_id is not None:
+        order = await db.get(OrderCache, order_id)
+        if order is None:
+            out["error"] = "That order line is no longer in the order table (it refreshes every few minutes)."
+            return out
+        if c is None or not verify.owns(c, order):
+            out["error"] = f"SO {order.so_no} is not this number's order, so its details are not sent here."
+            return out
+        out["so_no"] = order.so_no
+    elif uses_order(raw_params):
+        out["error"] = "Choose which order this message is about."
+        return out
+    values = {**customer_values(phone, c), **order_values(order)}
+    params = {k: fill(str(v), values).strip() for k, v in (raw_params or {}).items()}
     gaps = missing(tpl, params)
     if gaps:
         empty = sorted({f for g in gaps for f in _FIELD.findall(str((raw_params or {}).get(g) or ""))})
         out["error"] = ("No value for " + ", ".join("{{" + g + "}}" for g in gaps) + "."
-                        + (f" This number has no {', '.join(empty)} in the customer list." if empty else ""))
+                        + (f" This customer or order has no {', '.join(_label(f).lower() for f in empty)}." if empty else ""))
         return out
     try:
         if by_person:
             with bot_mode.human_message():
-                result = await wati.send_template_message(phone, tpl["name"], params, broadcast)
+                result = await wati.send_template_message(phone, tpl["name"], wati_params(tpl, params), broadcast)
         else:
-            result = await wati.send_template_message(phone, tpl["name"], params, broadcast)
+            result = await wati.send_template_message(phone, tpl["name"], wati_params(tpl, params), broadcast)
     except (WatiError, WatiRejected) as e:
         out["error"] = str(e).split(" -- ")[-1][:300]
         return out
@@ -220,13 +306,26 @@ def to_dict(b: TemplateBroadcast, with_results: bool = False) -> dict:
     return d
 
 
-async def start_broadcast(tpl: dict, params: dict[str, str], phones: list[str], by: str) -> int:
-    unique: list[str] = []
-    for p in phones:
-        n = normalize_phone(p)
-        key = n.phone if n.ok else str(p).strip()
-        if key and key not in unique:
-            unique.append(key)
+async def start_broadcast(tpl: dict, params: dict[str, str], phones: list[str], by: str,
+                          orders: list[int] | None = None) -> int:
+    """To numbers, or - when the values use order details - to order lines: each line goes to every
+    number of the customer it belongs to, with that line's details."""
+    unique: list[tuple[str, int | None]] = []
+    if orders:
+        async with session_scope() as db:
+            for oid in dict.fromkeys(orders):
+                row = await db.get(OrderCache, oid)
+                if row is None:
+                    continue
+                for c in await owners(db, row):
+                    if (c.phone_e164, oid) not in unique:
+                        unique.append((c.phone_e164, oid))
+    else:
+        for p in phones:
+            n = normalize_phone(p)
+            key = n.phone if n.ok else str(p).strip()
+            if key and (key, None) not in unique:
+                unique.append((key, None))
     async with session_scope() as db:
         b = TemplateBroadcast(template=tpl["name"], language=tpl.get("language") or "", params=json.dumps(params),
                               total=len(unique), created_by=by)
@@ -244,17 +343,31 @@ def stop_broadcast(bid: int) -> bool:
     return True
 
 
-async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[str]) -> None:
+async def owners(db, row: OrderCache) -> list[Customer]:
+    """Every customer number an order line belongs to (see verify.owns)."""
+    if verify.by_code():
+        code = (row.customer_code or "").strip().upper()
+        if not code:
+            return []
+        q = select(Customer).where(func.upper(func.trim(Customer.customer_code)) == code)
+    else:
+        if not row.customer_name:
+            return []
+        q = select(Customer).where(Customer.customer_name == row.customer_name)
+    return [c for c in (await db.execute(q)).scalars() if verify.owns(c, row)]
+
+
+async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[tuple[str, int | None]]) -> None:
     results: list[dict] = []
     counts = {"sent": 0, "failed": 0, "skipped": 0}
     status = "done"
     try:
-        for i, phone in enumerate(phones):
+        for i, (phone, oid) in enumerate(phones):
             if bid in _stop:
                 status = "stopped"
                 break
             async with session_scope() as db:
-                r = await send(db, phone, tpl, params, broadcast=f"dashboard-{bid}", by_person=False)
+                r = await send(db, phone, tpl, params, broadcast=f"dashboard-{bid}", by_person=False, order_id=oid)
                 results.append(r)
                 counts[r["state"]] += 1
                 if i % 5 == 4 or i == len(phones) - 1:

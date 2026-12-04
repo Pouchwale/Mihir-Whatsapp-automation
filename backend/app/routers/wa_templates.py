@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..db import get_db
-from ..models import Customer, TemplateBroadcast, User
-from ..services import activity, wa_send
+from ..models import Customer, OrderCache, TemplateBroadcast, User
+from ..services import activity, verify, wa_send
 from ..services.wati import WatiError, WatiRejected, wati
 from .admin import require_admin
 
@@ -78,10 +78,12 @@ class SendIn(BaseModel):
 
 class SendOneIn(SendIn):
     phone: str
+    order_id: int | None = None  # the order line whose details fill {so_no}, {real_status} ...
 
 
 class BroadcastIn(SendIn):
-    phones: list[str]
+    phones: list[str] = []
+    orders: list[int] = []  # order lines instead of numbers, when the values use order details
 
 
 async def _template(name: str, language: str) -> dict:
@@ -96,12 +98,50 @@ async def _template(name: str, language: str) -> dict:
 async def send_one(body: SendOneIn, db: AsyncSession = Depends(get_db), user: User | None = Depends(require_admin)):
     """One template to one number, sent by a person: it goes out even while the bot is OFFLINE."""
     tpl = await _template(body.name, body.language)
-    r = await wa_send.send(db, body.phone, tpl, body.params, broadcast=f"dashboard-{tpl['name']}", by_person=True)
+    r = await wa_send.send(db, body.phone, tpl, body.params, broadcast=f"dashboard-{tpl['name']}", by_person=True,
+                           order_id=body.order_id)
     await activity.record("chat", "template_sent", target=r["phone"], ok=r["state"] == "sent",
-                          detail={"template": tpl["name"], "params": body.params, "error": r["error"]})
+                          detail={"template": tpl["name"], "params": body.params, "order_id": body.order_id,
+                                  "error": r["error"]})
     if r["state"] != "sent":
         raise HTTPException(400, r["error"] or "Not sent.")
-    return {"ok": True, "detail": f"Sent {tpl['name']} to {r['phone']}."}
+    about = f" about SO {r['so_no']}" if r.get("so_no") else ""
+    return {"ok": True, "detail": f"Sent {tpl['name']} to {r['phone']}{about}."}
+
+
+@router.get("/fields")
+async def fields():
+    """What a template value can be filled with: customer details and order details."""
+    return wa_send.fields()
+
+
+@router.get("/orders")
+async def orders(phone: str = "", q: str = "", db: AsyncSession = Depends(get_db)):
+    """Order lines to send a template about. With `phone`: that customer's own lines (and who they
+    are). Without: every line, searchable, with how many numbers each one would reach."""
+    if phone:
+        from ..utils.phone import normalize_phone
+        pr = normalize_phone(phone)
+        c = await db.get(Customer, pr.phone) if pr.ok else None
+        if c is None:
+            return {"customer": None, "orders": []}
+        rows = sorted(await verify.customer_orders(db, c), key=lambda r: (r.so_no, r.fg_item_code or ""))
+        return {"customer": {"phone": c.phone_e164, "name": c.customer_name, "code": c.customer_code or ""},
+                "orders": [wa_send.order_line(r) for r in rows]}
+    stmt = select(OrderCache).order_by(OrderCache.customer_name, OrderCache.so_no, OrderCache.fg_item_code)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(OrderCache.customer_name.ilike(like), OrderCache.so_no.ilike(like),
+                              OrderCache.customer_code.ilike(like), OrderCache.real_status.ilike(like),
+                              OrderCache.fg_item_code.ilike(like), OrderCache.fg_description.ilike(like)))
+    rows = (await db.execute(stmt.limit(500))).scalars().all()
+    out = []
+    for r in rows:
+        line = wa_send.order_line(r)
+        line["numbers"] = len(await wa_send.owners(db, r))
+        out.append(line)
+    total = await db.scalar(select(func.count()).select_from(OrderCache))
+    return {"orders": out, "total": total or 0}
 
 
 @router.get("/recipients")
@@ -115,16 +155,23 @@ async def recipients(db: AsyncSession = Depends(get_db)):
 async def start_broadcast(body: BroadcastIn, user: User | None = Depends(require_admin)):
     tpl = await _template(body.name, body.language)
     phones = [p for p in body.phones if str(p).strip()]
-    if not phones:
+    if wa_send.uses_order(body.params):
+        if not body.orders:
+            raise HTTPException(400, "These values use order details, so tick the order lines to send about.")
+        phones = []
+    elif body.orders:
+        raise HTTPException(400, "None of the values use order details - tick customers instead of order lines.")
+    if not phones and not body.orders:
         raise HTTPException(400, "Choose at least one customer or type a number.")
-    if len(phones) > wa_send.BROADCAST_MAX:
+    if len(phones) > wa_send.BROADCAST_MAX or len(body.orders) > wa_send.BROADCAST_MAX:
         raise HTTPException(400, f"At most {wa_send.BROADCAST_MAX} numbers in one broadcast.")
     gaps = [v for v in tpl["variables"] if not str(body.params.get(v) or "").strip()]
     if gaps:
         raise HTTPException(400, "Fill in " + ", ".join("{{" + g + "}}" for g in gaps) + " first.")
-    bid = await wa_send.start_broadcast(tpl, body.params, phones, user.name if user else "admin")
+    bid = await wa_send.start_broadcast(tpl, body.params, phones, user.name if user else "admin", orders=body.orders)
     await activity.record("bot", "template_broadcast_started", target=tpl["name"],
-                          detail={"id": bid, "recipients": len(phones), "params": body.params})
+                          detail={"id": bid, "recipients": len(phones) or len(body.orders), "params": body.params,
+                                  "order_lines": len(body.orders)})
     return {"ok": True, "id": bid}
 
 
