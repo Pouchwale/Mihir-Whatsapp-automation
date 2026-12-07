@@ -1,0 +1,208 @@
+"""Order auto-updates: a changed order line sends its customer an approved WhatsApp template."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select
+
+from app.config import get_settings
+from app.db import session_scope
+from app.jobs import order_refresh
+from app.main import app
+from app.models import OrderUpdate
+from app.services import auto_updates, wa_send
+from app.services.wati import wati
+from tests.flow import MEHTA, SHREE
+
+pytestmark = pytest.mark.asyncio
+
+H = {"X-Admin-Key": "test-admin"}
+GEN = Path(__file__).parent / "_generated"
+ORIGINAL = GEN / "orders_dummy.json"
+PARAMS = {"1": "{customer_name}", "2": "{fg_item_code}", "3": "{fg_description}", "4": "{real_status}"}
+
+
+def client() -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+@pytest.fixture
+async def auto(monkeypatch):
+    """Auto-updates on, for test numbers only, with SHREE as the one test number."""
+    monkeypatch.setattr(wa_send, "GAP_SECONDS", 0)
+    monkeypatch.setattr(get_settings(), "workflow_test_numbers", SHREE)
+    keep = auto_updates.config()
+    async with session_scope() as db:
+        await db.execute(delete(OrderUpdate))
+    cfg, errors = await auto_updates.save({"enabled": True, "watch": ["real_status"], "template": "order_status_update",
+                                           "params": PARAMS, "audience": "test", "max_batch": 50}, "test")
+    assert not errors, errors
+    yield
+    auto_updates._cfg.clear()
+    auto_updates._cfg.update(keep)
+    monkeypatch.setattr(get_settings(), "orders_file_path", _rel(ORIGINAL))
+    assert (await order_refresh.run()).ok
+
+
+def _rel(p: Path) -> str:
+    return p.relative_to(Path(__file__).parent.parent).as_posix()
+
+
+async def refresh_with(changes: dict[tuple[str, str], dict], monkeypatch) -> None:
+    """Run the order refresh on a copy of the dummy orders with some cells changed."""
+    rows = json.loads(ORIGINAL.read_text(encoding="utf-8"))
+    for r in rows["data"]:
+        r.update(changes.get((r["SO No"], r["FG Item Code"]), {}))
+    path = GEN / "orders_changed.json"
+    path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "orders_file_path", _rel(path))
+    run = await order_refresh.run()
+    assert run.ok, run.error
+    await finish()
+
+
+async def finish() -> None:
+    for task in list(wa_send._running.values()):
+        await asyncio.wait_for(task, 10)
+
+
+async def updates() -> list[OrderUpdate]:
+    async with session_scope() as db:
+        return list((await db.execute(select(OrderUpdate).order_by(OrderUpdate.id))).scalars())
+
+
+def templates_to(phone: str) -> list[dict]:
+    return [m["detail"] for m in wati.outbox if m["phone"] == phone and m["kind"] == "template_send"]
+
+
+async def test_a_status_change_sends_the_template_to_that_customer(auto, monkeypatch):
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"},           # Mehta: not a test number
+                        ("45232", "FG-1002"): {"FG Description": "A new description"}},     # not watched
+                       monkeypatch)
+    sent = templates_to(SHREE)
+    assert len(sent) == 1 and sent[0]["template"] == "order_status_update"
+    p = sent[0]["params"]
+    assert p["1"] == "Shree Packaging Pvt Ltd" and p["2"] == "FG-1001" and p["4"] == "Ready for Dispatch"
+    assert p["OrderStatus"] == "Ready for Dispatch"  # WATI's own name for {{4}} goes too
+    assert templates_to(MEHTA) == []
+    rows = {u.so_no: u for u in await updates()}
+    assert set(rows) == {"45231", "45240"}
+    assert rows["45231"].status == "sent" and json.loads(rows["45231"].changes)[0]["old"] == "In Production"
+    assert rows["45240"].status == "no_number" and "test numbers only" in rows["45240"].detail
+
+
+async def test_nothing_is_sent_when_switched_off_or_nothing_changed(auto, monkeypatch):
+    wati.outbox.clear()
+    await refresh_with({}, monkeypatch)
+    assert await updates() == []
+    auto_updates._cfg["enabled"] = False
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Dispatched"}}, monkeypatch)
+    assert await updates() == [] and templates_to(SHREE) == []
+
+
+async def test_the_first_import_never_sends():
+    after = {("1", "", "A"): {"so_no": "1", "real_status": "x"}}
+    assert auto_updates.compare({}, after) == []
+
+
+async def test_the_same_change_is_not_sent_twice(auto, monkeypatch):
+    change = {("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}
+    await refresh_with(change, monkeypatch)
+    await refresh_with({}, monkeypatch)        # back to "In Production": a change, sent
+    await refresh_with(change, monkeypatch)    # "Packed" again within a day: not sent again
+    assert [u.status for u in await updates()] == ["sent", "sent", "repeat"]
+
+
+async def test_too_many_changes_are_held_until_a_person_sends_them(auto, monkeypatch):
+    auto_updates._cfg["max_batch"] = 1
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Held A"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "Held B"}}, monkeypatch)
+    rows = await updates()
+    assert [u.status for u in rows] == ["held", "held"] and templates_to(SHREE) == []
+    async with client() as c:
+        d = (await c.get("/admin/api/auto-updates", headers=H)).json()
+        assert d["held"] == 2 and {i["status"] for i in d["items"]} == {"held"}
+        r = await c.post("/admin/api/auto-updates/send", headers=H, json={"ids": [rows[0].id]})
+        assert r.status_code == 200, r.text
+        await finish()
+        r = await c.post("/admin/api/auto-updates/discard", headers=H, json={"ids": [rows[1].id]})
+        assert r.json()["count"] == 1
+        d = (await c.get("/admin/api/auto-updates", headers=H)).json()
+    by_id = {i["id"]: i for i in d["items"]}
+    assert by_id[rows[0].id]["status"] == "sent" and by_id[rows[0].id]["sends"][0]["state"] == "sent"
+    assert by_id[rows[1].id]["status"] == "discarded"
+    assert [p["params"]["4"] for p in templates_to(SHREE)] == ["Held A"]
+
+
+async def test_everyone_reaches_a_customer_who_is_not_a_test_number(auto, monkeypatch):
+    auto_updates._cfg["audience"] = "everyone"
+    wati.outbox.clear()
+    await refresh_with({("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}}, monkeypatch)
+    assert [p["params"]["4"] for p in templates_to(MEHTA)] == ["Dispatched"]
+
+
+async def test_a_new_order_line_is_sent_only_when_asked_for(auto, monkeypatch):
+    rows = json.loads(ORIGINAL.read_text(encoding="utf-8"))
+    extra = dict(rows["data"][0], **{"SO No": "45299", "FG Item Code": "FG-9", "Real Status (PPC)": "Order received"})
+    path = GEN / "orders_new_line.json"
+    path.write_text(json.dumps({"data": rows["data"] + [extra]}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "orders_file_path", _rel(path))
+    assert (await order_refresh.run()).ok
+    assert await updates() == []
+    monkeypatch.setattr(get_settings(), "orders_file_path", _rel(ORIGINAL))
+    assert (await order_refresh.run()).ok
+    auto_updates._cfg["new_lines"] = True
+    wati.outbox.clear()
+    monkeypatch.setattr(get_settings(), "orders_file_path", _rel(path))
+    assert (await order_refresh.run()).ok
+    await finish()
+    rows = await updates()
+    assert len(rows) == 1 and rows[0].is_new and rows[0].status == "sent"
+    assert [p["params"]["4"] for p in templates_to(SHREE)] == ["Order received"]
+
+
+async def test_changing_a_test_order_sends_like_a_real_change(auto):
+    tester = "917777700001"
+    wati.outbox.clear()
+    async with client() as c:
+        try:
+            assert (await c.post("/admin/api/test-data/customers", headers=H,
+                                 json={"phone": tester, "name": "Auto Tester"})).status_code == 200
+            r = await c.post("/admin/api/test-data/orders", headers=H, json={
+                "phone": tester, "so_no": "99501", "fg_item_code": "FG-A", "fg_description": "Test pouch",
+                "real_status": "In printing"})
+            oid = r.json()["id"]
+            assert await updates() == []  # a new line, and new lines are off
+            r = await c.put(f"/admin/api/test-data/orders/{oid}", headers=H, json={
+                "phone": tester, "so_no": "99501", "fg_item_code": "FG-A", "fg_description": "Test pouch",
+                "real_status": "Dispatched"})
+            assert r.status_code == 200, r.text
+            await finish()
+        finally:
+            await c.delete(f"/admin/api/test-data/customers/{tester}", headers=H)
+    rows = await updates()
+    assert len(rows) == 1 and rows[0].source == "test data" and rows[0].status == "sent"
+    assert [p["params"]["4"] for p in templates_to(tester)] == ["Dispatched"]  # a Test data customer counts as a test number
+
+
+async def test_settings_are_checked_before_they_are_saved(auto):
+    async with client() as c:
+        r = await c.put("/admin/api/auto-updates", headers=H, json={
+            "enabled": True, "watch": ["so_no"], "template": "no_such_template", "params": {}, "audience": "x",
+            "max_batch": 0})
+        e = r.json()["errors"]
+        assert set(e) == {"watch", "template", "audience", "max_batch"}
+        r = await c.put("/admin/api/auto-updates", headers=H, json={
+            "enabled": True, "watch": ["real_status"], "template": "order_status_update", "params": {"1": "{customer_name}"}})
+        assert "params" in r.json()["errors"]
+        d = (await c.get("/admin/api/auto-updates", headers=H)).json()
+    assert d["config"]["params"] == PARAMS  # nothing was stored
+    assert {w["key"] for w in d["watchable"]} >= {"real_status", "fg_description"}
+    assert not {"so_no", "po_no", "fg_item_code"} & {w["key"] for w in d["watchable"]}

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
-  Activity, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
+  Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
   LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
   Settings as SettingsIcon, ShieldCheck, Table2, UserCog, UserPlus, Users, Workflow, type LucideIcon,
 } from "lucide-react";
@@ -25,6 +25,7 @@ import Simulator from "./pages/Simulator";
 import SystemPage, { watiTone } from "./pages/System";
 import Templates from "./pages/Templates";
 import WaTemplates from "./pages/WaTemplates";
+import AutoUpdates from "./pages/AutoUpdates";
 import Workflows from "./pages/Workflows";
 
 // The editor pulls in the canvas library. Lazy, so it never lands in the main bundle and every other
@@ -45,7 +46,8 @@ const NAV: NavGroup[] = [
       { to: "/simulator", label: "Test chat", icon: FlaskConical },
     ],
   },
-  { label: "Templates", items: [{ to: "/wa-templates", label: "WhatsApp templates", icon: FileText }] },
+  { label: "Templates", items: [{ to: "/wa-templates", label: "WhatsApp templates", icon: FileText },
+    { to: "/auto-updates", label: "Order auto-updates", icon: BellRing }] },
   {
     label: "Conversations",
     items: [
@@ -257,6 +259,7 @@ export default function App() {
       <Route path="/templates" element={<Templates />} />
       <Route path="/simulator" element={<Simulator />} />
       <Route path="/wa-templates" element={<WaTemplates />} />
+      <Route path="/auto-updates" element={<AutoUpdates />} />
       <Route path="/messages" element={<Messages />} />
       <Route path="/sessions" element={<Sessions />} />
       <Route path="/imports" element={<Imports />} />

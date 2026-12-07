@@ -85,6 +85,7 @@ _F = [
     Field("so_menu_style", "conversation", "choice", choices=("auto", "list")),
     Field("repeat_limit", "conversation", "int", min=0, max=20),
     Field("repeat_action", "conversation", "choice", choices=("end", "person")),
+    Field("offline_reply", "conversation", "choice", choices=("send", "silent")),
     # ---- AI (Groq) ----
     Field("groq_api_key", "ai", "str", secret=True),
     Field("ai_builder_model", "ai", "str"),

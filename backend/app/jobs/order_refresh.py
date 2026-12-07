@@ -13,7 +13,7 @@ from ..adapters import get_source, map_rows
 from ..config import get_settings
 from ..db import session_scope
 from ..models import OrderCache, SyncRun, utcnow
-from ..services import alerts, backup
+from ..services import alerts, auto_updates, backup
 
 log = structlog.get_logger(__name__)
 _lock = asyncio.Lock()
@@ -101,6 +101,8 @@ async def run() -> SyncRun:
                 raise ValueError("source returned 0 usable rows; keeping last good cache")
             now = utcnow()
             async with session_scope() as db:
+                # the lines as they were, so auto-updates can tell what changed (None when switched off)
+                before = await auto_updates.snapshot(db)
                 await db.execute(delete(OrderCache).where(OrderCache.is_test.isnot(True)))  # test orders stay
                 db.add_all(
                     OrderCache(so_no=r.so_no, po_no=r.po_no, fg_item_code=r.fg_item_code,
@@ -127,6 +129,7 @@ async def run() -> SyncRun:
                 if not kept.ok:
                     await alerts.notify("Order data imported, but the backup was not saved", kept.error, level="warning", topic="backup")
             log.info("order_refresh_done", rows=len(mr.rows), source=fr.description)
+            await auto_updates.after_refresh(before)
         except Exception as e:  # noqa: BLE001
             run_row.ok = False
             run_row.error = str(e)

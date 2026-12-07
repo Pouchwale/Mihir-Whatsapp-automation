@@ -10,7 +10,7 @@ test customer replaces it.
   POST   /admin/api/test-data/customers         add one
   DELETE /admin/api/test-data/customers/{phone} remove one, and its test orders
   POST   /admin/api/test-data/orders            add an order line for a test customer
-  PUT    /admin/api/test-data/orders/{id}       change it (e.g. the status, to test an update)
+  PUT    /admin/api/test-data/orders/{id}       change it (e.g. the status - auto updates treat it like a real change)
   DELETE /admin/api/test-data/orders/{id}       remove one
   DELETE /admin/api/test-data                   remove all test data
 """
@@ -25,6 +25,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..models import Customer, OrderCache, utcnow
 from ..security import require_admin
+from ..services import auto_updates
 from ..utils.phone import normalize_phone
 
 router = APIRouter(prefix="/admin/api/test-data", dependencies=[Depends(require_admin)])
@@ -162,6 +163,8 @@ async def add_order(body: OrderIn, db: AsyncSession = Depends(get_db)):
                      connection_status="test data", is_test=True, fetched_at=utcnow())
     db.add(row)
     await db.flush()
+    await db.commit()  # the update below is sent from its own session, which must see this line
+    await auto_updates.test_order_changed(None, row)
     return _order(row, owner)
 
 
@@ -173,9 +176,12 @@ async def edit_order(order_id: int, body: OrderIn, db: AsyncSession = Depends(ge
     owner = await _test_customer(db, body.phone)
     values = _order_values(body)
     await _check_so(db, values["so_no"])
+    before = auto_updates.values_of(row)
     for k, v in values.items():
         setattr(row, k, v)
     row.customer_name, row.customer_code, row.fetched_at = owner.customer_name, owner.customer_code, utcnow()
+    await db.commit()  # the update below is sent from its own session, which must see the change
+    await auto_updates.test_order_changed(before, row)
     return _order(row, owner)
 
 

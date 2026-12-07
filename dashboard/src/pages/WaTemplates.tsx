@@ -152,8 +152,11 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
   }, [number]);
   useEffect(() => {
     if (mode !== "many" || !needsOrder) return;
-    const t = setTimeout(() => api.waOrders(find).then(setLines).catch((e) => setErr((e as Error).message)), 250);
-    return () => clearTimeout(t);
+    let stale = false;  // every line comes back now, so a slow older search must not overwrite a newer one
+    setLines(null);
+    const t = setTimeout(() => api.waOrders(find).then((r) => { if (!stale) setLines(r); })
+      .catch((e) => { if (!stale) setErr((e as Error).message); }), 250);
+    return () => { stale = true; clearTimeout(t); };
   }, [mode, needsOrder, find]);
 
   const gaps = tpl.variables.filter((v) => !params[v]?.trim());
@@ -272,8 +275,9 @@ function SendPanel({ tpl, mode, onMode, onClose, onStarted }: {
                 ))}
                 {!lines?.orders.length && <div className="px-3 py-4 text-sm text-slate-600">{lines ? "No order lines found." : "Loading…"}</div>}
               </div>
-              {lines && lines.orders.length < lines.total && !find && (
-                <p className="text-[11px] font-semibold text-slate-600">Showing {lines.orders.length} of {lines.total} lines - search to narrow down.</p>
+              {lines && lines.orders.length > 0 && (
+                <p className="text-[11px] font-semibold text-slate-600">
+                  {find ? `${lines.total} line${lines.total === 1 ? "" : "s"} found.` : `All ${lines.total} lines shown.`}</p>
               )}
             </div>
           ) : (

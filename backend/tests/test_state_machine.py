@@ -21,7 +21,8 @@ COMPANY = "Gujarat Printpack Publication Private Limited"
 async def test_first_message_gets_greeting_then_language_buttons(clean_sessions):
     r = await send(SHREE, "hi")
     assert r.replies and len(r.replies) == 2
-    assert r.replies[0].startswith("Hello, thank you for contacting " + COMPANY)
+    assert r.replies[0].startswith("Hello ") and ", thank you for contacting " + COMPANY in r.replies[0]
+    assert "{customer_name}" not in r.replies[0] and not r.replies[0].startswith("Hello ,")
     assert "choose your language" in r.replies[1] and "भाषा" in r.replies[1] and "ભાષા" in r.replies[1]
     assert r.outcome == "ask_language" and titles(r) == LANG_BUTTONS and await step_of(SHREE) == "LANG"
 
@@ -201,7 +202,7 @@ async def test_mismatch_gives_verify_failed_and_restarts(clean_sessions):
 @pytest.mark.asyncio
 async def test_unknown_phone_verify_failed(clean_sessions):
     r = await say(UNKNOWN, "hi")
-    assert "could not verify" in r and "support@test" in r
+    assert "not on our customer list" in r and "support@test" in r and "could not verify" not in r
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from .logging_setup import setup_logging
 from .middleware import AuditTrail, SecurityHeaders
 from .routers import (admin, auth as auth_router, connections, health, insights, system,
                       templates as templates_router, test_data, wa_templates, webhook, workflows)
+from .routers import auto_updates as auto_updates_router
 from .services import activity, alerts, bot_mode, mailer, preflight, recovery, settings_store, templates
 from .version import VERSION, build
 
@@ -57,6 +58,9 @@ async def lifespan(app: FastAPI):
     await settings_store.load_from_db()
     await templates.load_from_db()
     await bot_mode.load()
+    from .services import auto_updates
+
+    await auto_updates.load()
     worker = asyncio.create_task(queue_worker.run_forever())
     scheduler.start()
     info = build()
@@ -120,6 +124,7 @@ app.include_router(templates_router.router)
 app.include_router(connections.router)
 app.include_router(workflows.router)
 app.include_router(wa_templates.router)
+app.include_router(auto_updates_router.router)
 
 
 @app.get("/", include_in_schema=False)

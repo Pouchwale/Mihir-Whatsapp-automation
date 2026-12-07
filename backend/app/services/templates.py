@@ -48,7 +48,7 @@ _ORDER = frozenset({"so_no", "po_no", "fg_code", "n_items", "support", "customer
 TEMPLATE_SPECS: dict[str, TemplateSpec] = {
     s.key: s
     for s in [
-        TemplateSpec("welcome_first", "Greeting (first message)", "The first message of a new conversation window (after 30 minutes of silence). Sent before the language is known, so it is one text for everyone.", frozenset({"support"}), neutral=True),
+        TemplateSpec("welcome_first", "Greeting (first message)", "The first message of a new conversation window (after 30 minutes of silence), to a customer on your list. Sent before the language is known, so it is one text for everyone. {customer_name} is their name from the customer list.", _S, neutral=True),
         TemplateSpec("ask_language", "Ask for the language", "Sent right after the greeting, with the English / Hindi / Gujarati buttons.", frozenset({"support"}), neutral=True, menu="language"),
         TemplateSpec("main_menu", "Main menu", "Shown once the language is chosen, and whenever the customer says 'menu' or 'hi' during the conversation.", _S, menu="buttons"),
         TemplateSpec("contact_us", "Contact us", "Customer taps 'Contact us'. {support} is your support number / email from Settings.", _S, menu="buttons"),
@@ -65,7 +65,10 @@ TEMPLATE_SPECS: dict[str, TemplateSpec] = {
         TemplateSpec("not_found", "SO / item not found", "The SO or PO does not exist, or the item was wrong too many times.", frozenset({"so_no", "fg_code", "support", "customer_name"}), menu="buttons"),
         TemplateSpec("bye", "Goodbye", "Customer taps Done or says thanks / bye. The next message starts a new window with the greeting.", _S, menu="buttons"),
         TemplateSpec("voice_off", "Voice note received", "Customer sent a voice message while voice notes are switched off (Settings -> Conversation). Speech-to-text can misread digits, so the bot asks for the number in writing rather than guessing.", _S, menu="buttons"),
-        TemplateSpec("verify_failed", "Verification failed", "Number not in the customer Excel, or the PPC customer name does not match byte-for-byte. Sent in all three languages together.", frozenset({"support"}), trilingual=True),
+        TemplateSpec("new_number", "New number (not a customer yet)", "A number that is not in the customer list writes in. Their language is not known yet, so it is sent in all three languages together. (If you publish a workflow for new numbers, that workflow answers instead.)", frozenset({"support"}), trilingual=True),
+        TemplateSpec("verify_failed", "Verification failed", "The order a customer asked for is under another customer's name (or code) in the PPC table. Sent in all three languages together.", frozenset({"support"}), trilingual=True),
+        TemplateSpec("bot_offline", "Bot is Offline (customer)", "The bot is switched Offline and a customer on your list writes in. Sent once per conversation window, not for every message (Settings -> Conversation can turn it off).", _S),
+        TemplateSpec("bot_offline_new", "Bot is Offline (new number)", "The bot is switched Offline and a number that is not on your list writes in. Sent once per conversation window.", frozenset({"support"})),
         TemplateSpec("new_customer_pending", "New customer, not set up yet", "A number on Data -> New customers (it signed up through a workflow) writes again before it is in the customer Excel. It has no orders to show yet. {customer_name} is the name they gave.", _S),
         TemplateSpec("too_many_repeats", "Asked the same thing too often", "The same order has been asked about "
                      "several times in a row (Settings -> Conversation). The bot says so once and stops, rather than "
@@ -188,8 +191,12 @@ FLOW_NODES = [
     {"key": "_in_voice", "kind": "customer", "title": "Customer sends a voice note", "text": "🎤 voice message", "col": 3, "row": 3},
     {"key": "confirm_so", "kind": "bot", "col": 4, "row": 3},
     {"key": "_in_unknown", "kind": "customer", "title": "Unknown number writes", "text": "any message", "col": 0, "row": 2},
-    {"key": "verify_failed", "kind": "bot", "col": 1, "row": 2},
+    {"key": "new_number", "kind": "bot", "col": 1, "row": 2},
     {"key": "new_customer_pending", "kind": "bot", "col": 1, "row": 3},
+    {"key": "verify_failed", "kind": "bot", "col": 2, "row": 2},
+    {"key": "_in_offline", "kind": "customer", "title": "Message while the bot is Offline", "text": "any message", "col": 0, "row": 4},
+    {"key": "bot_offline", "kind": "bot", "col": 1, "row": 4},
+    {"key": "bot_offline_new", "kind": "bot", "col": 1, "row": 5},
 ]
 
 FLOW_EDGES = [
@@ -214,7 +221,10 @@ FLOW_EDGES = [
     {"from": "_in_voice", "to": "confirm_so", "label": "transcribed"},
     {"from": "confirm_so", "to": "result", "label": "taps Yes"},
     {"from": "confirm_so", "to": "ask_so_list", "label": "taps No"},
-    {"from": "_in_unknown", "to": "verify_failed", "label": "number not in Excel"},
+    {"from": "_in_unknown", "to": "new_number", "label": "number not in the customer list"},
+    {"from": "ask_so_list", "to": "verify_failed", "label": "order is under another customer"},
+    {"from": "_in_offline", "to": "bot_offline", "label": "customer on the list"},
+    {"from": "_in_offline", "to": "bot_offline_new", "label": "number not on the list"},
     {"from": "_in_unknown", "to": "new_customer_pending", "label": "signed up through a workflow"},
 ]
 

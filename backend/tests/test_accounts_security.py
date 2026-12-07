@@ -216,14 +216,15 @@ async def test_offline_answers_only_test_numbers_and_needs_approval(clean_sessio
         await mailer.drain()
         assert any("Bot switched OFFLINE" in json.loads(call.request.content)["subject"] for call in mock.calls)
 
-        # a real customer: logged, not answered
+        # a real customer: logged, not answered - only the one "our team will reply" note
         async with session_scope() as db:
             await enqueue(db, {"waId": "919167861236", "text": "hi", "id": "off-1"})
         item = await queue_worker._claim()
         await queue_worker._process(item)
         async with session_scope() as db:
             assert (await db.get(MessageLog, item.message_log_id)).outcome == "bot_offline"
-        assert not [m for m in wati.outbox if m["phone"] == "919167861236"]
+        notes = [m for m in wati.outbox if m["phone"] == "919167861236" and not m.get("blocked")]
+        assert len(notes) == 1 and "Our team will reply" in notes[0]["text"]
         # nothing can be sent to them by any path, either
         res = await wati.send_text("919167861236", "should not go")
         assert res.get("blocked") == "bot offline"

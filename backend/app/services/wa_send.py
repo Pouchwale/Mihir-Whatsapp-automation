@@ -326,6 +326,11 @@ async def start_broadcast(tpl: dict, params: dict[str, str], phones: list[str], 
             key = n.phone if n.ok else str(p).strip()
             if key and (key, None) not in unique:
                 unique.append((key, None))
+    return await launch(tpl, params, unique, by)
+
+
+async def launch(tpl: dict, params: dict[str, str], unique: list[tuple[str, int | None]], by: str) -> int:
+    """Start sending to (number, order line) pairs that are already worked out. Returns the broadcast id."""
     async with session_scope() as db:
         b = TemplateBroadcast(template=tpl["name"], language=tpl.get("language") or "", params=json.dumps(params),
                               total=len(unique), created_by=by)
@@ -343,18 +348,24 @@ def stop_broadcast(bid: int) -> bool:
     return True
 
 
-async def owners(db, row: OrderCache) -> list[Customer]:
-    """Every customer number an order line belongs to (see verify.owns)."""
+async def owners(db, row: OrderCache, cache: dict | None = None) -> list[Customer]:
+    """Every customer number an order line belongs to (see verify.owns). Pass the same `cache` dict
+    for many lines to look each customer up only once."""
     if verify.by_code():
-        code = (row.customer_code or "").strip().upper()
-        if not code:
-            return []
-        q = select(Customer).where(func.upper(func.trim(Customer.customer_code)) == code)
+        key = (row.customer_code or "").strip().upper()
+        q = select(Customer).where(func.upper(func.trim(Customer.customer_code)) == key)
     else:
-        if not row.customer_name:
-            return []
-        q = select(Customer).where(Customer.customer_name == row.customer_name)
-    return [c for c in (await db.execute(q)).scalars() if verify.owns(c, row)]
+        key = row.customer_name or ""
+        q = select(Customer).where(Customer.customer_name == key)
+    if not key:
+        return []
+    if cache is not None and key in cache:
+        found = cache[key]
+    else:
+        found = list((await db.execute(q)).scalars())
+        if cache is not None:
+            cache[key] = found
+    return [c for c in found if verify.owns(c, row)]
 
 
 async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[tuple[str, int | None]]) -> None:

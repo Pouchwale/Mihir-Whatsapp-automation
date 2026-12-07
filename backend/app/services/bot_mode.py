@@ -5,6 +5,7 @@ number - so no path (the order-status bot, a workflow, a Wait timer, a retry) ca
 accident. Two kinds of message are exempt, because a person or the system chose them deliberately:
   * system messages: an admin's sign-in code
   * a reply your employee types in the inbox
+  * the one "our team will reply" note a customer gets while the bot is Offline (Settings)
 
 Changing the switch needs the password and a one-time code (auth.STEPUP_ACTIONS), is written to the
 activity log, and is emailed to everyone on the "bot_mode" alert list.
@@ -74,6 +75,16 @@ def system_message():
 def human_message():
     """A reply an employee typed: a person decided to send it."""
     tok = _exempt.set("human")
+    try:
+        yield
+    finally:
+        _exempt.reset(tok)
+
+
+@contextmanager
+def offline_notice():
+    """The short note that tells a customer the bot is away (processor.py sends it once a window)."""
+    tok = _exempt.set("notice")
     try:
         yield
     finally:

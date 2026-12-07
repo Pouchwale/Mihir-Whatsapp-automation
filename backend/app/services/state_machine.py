@@ -96,7 +96,7 @@ async def step(db: AsyncSession, session: Session, parsed: Parsed, from_audio: b
             # never another company's, whatever name they typed - but not a stranger either.
             ctx_new = ReplyContext(support=support, customer_name=new_customer_name(pending))
             return [Outcome("new_customer_pending", ctx_new, "new_customer", lang)]
-        return [Outcome("verify_failed", ReplyContext(support=support), "verify_failed", lang)]
+        return [Outcome("new_number", ReplyContext(support=support), "verify_failed", lang)]
 
     def ctx(**kw) -> ReplyContext:
         return ReplyContext(support=support, customer_name=customer.customer_name, **kw)

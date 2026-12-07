@@ -36,6 +36,7 @@ TOPIC_LABELS = {
     "backup": "Daily backup succeeded / failed, restores",
     "staff": "Employee activity: chats handed over, passed on, handed back",
     "system": "Errors inside the bot (a message could not be processed)",
+    "order_updates": "Order auto-updates held for approval (too many changes at once) or failing",
 }
 assert set(TOPIC_LABELS) == set(ALERT_TOPICS)
 

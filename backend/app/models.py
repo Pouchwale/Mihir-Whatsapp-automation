@@ -392,7 +392,8 @@ class ActivityLog(Base):
     hash: Mapped[str] = mapped_column(String(64))
 
 
-ALERT_TOPICS = ("data_failure", "data_recovered", "wati_status", "security", "bot_mode", "backup", "staff", "system")
+ALERT_TOPICS = ("data_failure", "data_recovered", "wati_status", "security", "bot_mode", "backup", "staff", "system",
+                "order_updates")
 
 
 class AlertRecipient(Base):
@@ -450,3 +451,29 @@ class TemplateBroadcast(Base):
     created_by: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class OrderUpdate(Base):
+    """One order line whose watched details changed (or that is new), and what was done about it:
+    the WhatsApp template sent to its customer by services/auto_updates.py.
+
+    status: sent (handed to a broadcast; per-number results are in that broadcast) | held (too many
+    changes in one refresh, waiting for a person) | discarded | no_number (no customer number to send
+    to, or only test numbers get updates yet) | repeat (the same change was already sent) | failed."""
+
+    __tablename__ = "order_updates"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    source: Mapped[str] = mapped_column(String(30), default="order refresh")
+    so_no: Mapped[str] = mapped_column(String(50), index=True)
+    po_no: Mapped[str | None] = mapped_column(String(50))
+    fg_item_code: Mapped[str | None] = mapped_column(String(50))
+    customer_name: Mapped[str | None] = mapped_column(String(255))
+    is_new: Mapped[bool] = mapped_column(Boolean, default=False)
+    changes: Mapped[str] = mapped_column(Text, default="[]")  # JSON: [{field, label, old, new}]
+    signature: Mapped[str] = mapped_column(String(64), index=True)  # the line + its new values, to never send one change twice
+    status: Mapped[str] = mapped_column(String(12), default="held", index=True)
+    detail: Mapped[str | None] = mapped_column(Text)
+    order_id: Mapped[int | None] = mapped_column(Integer)  # the line's id when it was sent
+    broadcast_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    handled_by: Mapped[str | None] = mapped_column(String(120))

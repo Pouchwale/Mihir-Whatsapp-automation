@@ -159,6 +159,8 @@ class Settings(BaseSettings):
     repeat_limit: int = 3
     # ...and what "stop" means: end the conversation, or quieten the bot and let your team take over.
     repeat_action: Literal["end", "person"] = "end"
+    # Bot OFFLINE: send = one short "our team will reply" note per conversation window; silent = nothing.
+    offline_reply: Literal["send", "silent"] = "send"
     fg_max_attempts: int = 2
     rate_limit_msgs: int = 20
     rate_limit_window_min: int = 10

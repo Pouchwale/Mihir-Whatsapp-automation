@@ -134,14 +134,13 @@ async def orders(phone: str = "", q: str = "", db: AsyncSession = Depends(get_db
         stmt = stmt.where(or_(OrderCache.customer_name.ilike(like), OrderCache.so_no.ilike(like),
                               OrderCache.customer_code.ilike(like), OrderCache.real_status.ilike(like),
                               OrderCache.fg_item_code.ilike(like), OrderCache.fg_description.ilike(like)))
-    rows = (await db.execute(stmt.limit(500))).scalars().all()
-    out = []
+    rows = (await db.execute(stmt)).scalars().all()
+    out, cache = [], {}
     for r in rows:
         line = wa_send.order_line(r)
-        line["numbers"] = len(await wa_send.owners(db, r))
+        line["numbers"] = len(await wa_send.owners(db, r, cache))
         out.append(line)
-    total = await db.scalar(select(func.count()).select_from(OrderCache))
-    return {"orders": out, "total": total or 0}
+    return {"orders": out, "total": len(out)}
 
 
 @router.get("/recipients")

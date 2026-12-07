@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 import traceback
 from dataclasses import dataclass
+from datetime import timedelta
 
 import structlog
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
-from ..models import MessageLog, utcnow
+from ..models import MessageLog, Session, utcnow
 from . import alerts, bot_mode, handover, intent, rate_limit, replies, repeat, stt
 from .menus import Options
 from .state_machine import get_or_create_session, step
+from .verify import find_customer
 from .wati import wati
 from .workflow import runtime as workflows
 
@@ -84,6 +87,39 @@ async def _log_out(db: AsyncSession, phone: str, text: str, outcome: str, step_a
     )
 
 
+async def _offline_note(db: AsyncSession, phone: str, text: str | None) -> str | None:
+    """Bot OFFLINE: one short "our team will reply" note per conversation window, never one per
+    message - the same once-only rule as the too-many-messages reply. A customer on the list is
+    greeted by name; a number that is not gets the new-number version. Nothing else happens: the
+    conversation does not move on, so it starts cleanly once the bot is Live again."""
+    settings = get_settings()
+    if settings.offline_reply != "send" or not phone:
+        return None
+    since = utcnow() - timedelta(minutes=settings.session_timeout_min)
+    already = await db.scalar(select(func.count(MessageLog.id)).where(
+        MessageLog.phone_e164 == phone, MessageLog.direction == "out", MessageLog.outcome == "bot_offline",
+        MessageLog.created_at >= since))
+    if already:
+        return None
+    customer = await find_customer(db, phone)
+    session = await db.get(Session, phone)
+    lang = (session.language if session is not None and session.lang_chosen and session.language in replies.LANGS
+            else intent.detect_language(text or "")) or "en"
+    if customer is not None:
+        reply = replies.build("bot_offline", replies.ReplyContext(support=settings.support_contact,
+                                                                  customer_name=customer.customer_name), lang)
+    else:
+        reply = replies.build("bot_offline_new", replies.ReplyContext(support=settings.support_contact), lang)
+    try:
+        with bot_mode.offline_notice():
+            await wati.send_text(phone, reply)
+    except Exception as e:  # noqa: BLE001 - the note is a courtesy; its failure must not look like a crash
+        log.warning("offline_note_failed", phone_e164=phone, error=str(e))
+        return None
+    await _log_out(db, phone, reply, "bot_offline", None)
+    return reply
+
+
 def _workflow_result(handled, phone: str, text: str | None, transcript: str | None, msg_type: str,
                      in_row: MessageLog | None, bound) -> ProcessResult:
     """A message a workflow answered. Its replies are already sent and logged by the runtime."""
@@ -124,7 +160,8 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
             if in_row:
                 in_row.outcome = "bot_offline"
             bound.info("bot_offline_not_answered")
-            return ProcessResult(phone, text, None, None, "bot_offline", None)
+            note = await _offline_note(db, phone, text)
+            return ProcessResult(phone, text, None, note, "bot_offline", None, replies=[note] if note else None)
         allowed, just_exceeded = await rate_limit.check(db, phone)
         if not allowed:
             bound.warning("rate_limited")
