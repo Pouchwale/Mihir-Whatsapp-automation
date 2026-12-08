@@ -64,6 +64,18 @@ async def close_http() -> None:
 _call_ms: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("wati_call_ms", default=None)
 
 
+# What actually reached the customer while one message is handled. The queue uses it to decide
+# whether a message that failed half way may be run again: never once something has gone out, or
+# the customer gets the same reply twice.
+_delivered: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("wati_delivered", default=None)
+
+
+def start_delivery_count() -> list[str]:
+    sent: list[str] = []
+    _delivered.set(sent)
+    return sent
+
+
 def start_call_timing() -> list[int]:
     calls: list[int] = []
     _call_ms.set(calls)
@@ -204,6 +216,10 @@ class WatiClient:
     def _record(self, phone: str, text: str, kind: str = "text", extra: dict | None = None) -> dict:
         item = {"phone": phone, "text": text, "kind": kind, "at": datetime.now(timezone.utc).isoformat(), **(extra or {})}
         self.outbox.append(item)
+        if item.get("sent", True) is True:
+            sent = _delivered.get()
+            if sent is not None:
+                sent.append(kind)
         return item
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=0.5, max=5), retry=retry_if_exception_type(WatiError), reraise=True)

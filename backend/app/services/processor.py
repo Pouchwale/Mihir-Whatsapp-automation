@@ -21,10 +21,20 @@ from . import alerts, bot_mode, handover, intent, rate_limit, replies, repeat, s
 from .menus import Options
 from .state_machine import get_or_create_session, step
 from .verify import find_customer
-from .wati import wati
+from .wati import WatiError, WatiRejected, wati
 from .workflow import runtime as workflows
 
 log = structlog.get_logger(__name__)
+
+
+class ReplyNotSent(Exception):
+    """WhatsApp (WATI) could not be reached or refused the reply. Raised instead of carrying on, so the
+    conversation does not move on as if the customer had been answered: the queue undoes this
+    message's changes and tries it again later (transient) or reports it (refused)."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.transient = isinstance(error, WatiError)
 
 AUDIO_TYPES = {"audio", "voice", "ptt"}
 # Message types WATI may use for a tapped interactive option (checked case-insensitively)
@@ -162,7 +172,7 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
             bound.info("bot_offline_not_answered")
             note = await _offline_note(db, phone, text)
             return ProcessResult(phone, text, None, note, "bot_offline", None, replies=[note] if note else None)
-        allowed, just_exceeded = await rate_limit.check(db, phone)
+        allowed, just_exceeded = await rate_limit.check(db, phone, upto=in_row)
         if not allowed:
             bound.warning("rate_limited")
             reply = replies.build("rate_limited", replies.ReplyContext(support=settings.support_contact), "en") if just_exceeded else None
@@ -193,6 +203,10 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
         # an unprefixed number means an item, not an order. A tapped option is an exact string the
         # regex already understands, so it never needs the AI call.
         session = await get_or_create_session(db, phone)
+        # Every message restarts the idle clock, even one that changes nothing else in the session
+        # (Contact us from the menu): "updated_at" only moves on its own when a column changes, and
+        # a customer still talking must never be sent back to the greeting as if they had gone away.
+        session.updated_at = utcnow()
         # Two switches (top bar): the Workflow bot and the order-status bot. Test numbers always get both.
         bot_on = bot_mode.bot_answers(phone)
         # Live workflows get the first look (the order is in workflow/runtime.py). With none switched
@@ -241,6 +255,11 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
             options=last.options.to_dict() if last.options else None,
             replies=sent,
         )
+    except (WatiError, WatiRejected) as e:
+        # The reply did not go out. Carrying on would leave the bot believing the customer was
+        # answered while they got nothing - and a "service down" note would fail the same way.
+        bound.warning("reply_not_sent", error=str(e))
+        raise ReplyNotSent(e) from e
     except Exception as e:  # noqa: BLE001 - never leave the customer hanging
         bound.error("processing_failed", error=str(e), tb=traceback.format_exc())
         await alerts.notify_throttled("processing_failed", "Message processing failed",

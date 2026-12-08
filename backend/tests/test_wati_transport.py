@@ -152,29 +152,43 @@ async def test_media_download(live_wati):
 
 @pytest.mark.asyncio
 async def test_a_send_failure_never_breaks_the_conversation(clean_sessions, live_wati):
-    from tests.flow import send, step_of
+    """WhatsApp down: the reply did not go out, so the conversation must not move on as if it had.
+    The message is handed back (the queue retries it later) and the customer starts where they were."""
+    from app.services.processor import ReplyNotSent
+    from tests.flow import send, step_of, tap
 
     with respx.mock(assert_all_called=False) as mock:
-        # the very first message is plain text, so it never reaches the buttons endpoint
         mock.post(url__startswith=TEXT).mock(return_value=Response(500, text="down"))
         mock.post(BUTTONS).mock(return_value=Response(500, text="down"))
-        r = await send(MEHTA, "hi")
-    assert r.outcome == "service_down"
-    # WATI comes back and the customer carries on. The step had already advanced to LANG before the
-    # send failed, so this time they get the language question (buttons only, no second greeting).
+        with pytest.raises(ReplyNotSent) as e:
+            await send(MEHTA, "hi")
+    assert e.value.transient
+    assert await step_of(MEHTA) in ("NONE", "START")  # nothing was kept: the bot did not "answer"
+    # WATI comes back: the same "hi" gets the whole greeting and the language question
     with respx.mock() as mock:
+        text = mock.post(url__startswith=TEXT).mock(return_value=Response(200, json={"result": True}))
         buttons = mock.post(BUTTONS).mock(return_value=Response(200, json={"ok": True}))
         r = await send(MEHTA, "hi")
     assert r.outcome == "ask_language" and await step_of(MEHTA) == "LANG"
-    assert buttons.call_count == 1
-    # and the lookup completes normally from there
+    assert text.call_count == 1 and buttons.call_count == 1
     with respx.mock() as mock:
         mock.post(BUTTONS).mock(return_value=Response(200, json={"ok": True}))
-        from tests.flow import tap
-
         await tap(MEHTA, "English")
         r = await send(MEHTA, "SO 45240")
     assert r.outcome == "ask_fg"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reply_is_reported_not_retried(clean_sessions, live_wati):
+    from app.services.processor import ReplyNotSent
+    from tests.flow import send
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(url__startswith=TEXT).mock(return_value=Response(400, text="invalid number"))
+        mock.post(BUTTONS).mock(return_value=Response(400, text="invalid number"))
+        with pytest.raises(ReplyNotSent) as e:
+            await send(MEHTA, "hi")
+    assert not e.value.transient
 
 
 # ---------------- webhook -> worker -> WATI ----------------

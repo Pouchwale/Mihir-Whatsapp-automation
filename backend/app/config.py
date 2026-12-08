@@ -143,6 +143,8 @@ class Settings(BaseSettings):
     orders_filter_column: str = ""
     orders_filter_values: str = ""
     orders_filter_mode: Literal["any", "all"] = "any"
+    # A row with nothing in the filter column (labels and sleeves have no Panels): leave it out, or keep it.
+    orders_filter_blank: Literal["leave_out", "keep"] = "leave_out"
     order_refresh_minutes: int = 5
     orders_stale_minutes: int = 30
 
@@ -170,7 +172,7 @@ class Settings(BaseSettings):
     rate_limit_msgs: int = 20
     rate_limit_window_min: int = 10
     # One customer message may never block the queue for longer than this.
-    queue_item_timeout_sec: int = 90
+    queue_item_timeout_sec: int = 150  # one WhatsApp send with its retries can take ~65 s; a fallback doubles it
     # Flood protection on the public webhook, per calling IP per 10 seconds.
     webhook_max_per_10s: int = 120
     # Rotating log file (empty = stdout only, which systemd/journald already rotates).

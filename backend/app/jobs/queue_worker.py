@@ -16,8 +16,8 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import InboundQueue, MessageLog, utcnow
 from ..services import alerts
-from ..services.wati import start_call_timing
-from ..services.processor import process_payload
+from ..services.wati import start_call_timing, start_delivery_count
+from ..services.processor import ReplyNotSent, process_payload
 
 log = structlog.get_logger(__name__)
 
@@ -25,6 +25,7 @@ wake = asyncio.Event()
 _stop = asyncio.Event()
 MAX_ATTEMPTS = 3
 STUCK_AFTER = timedelta(minutes=5)
+RETRY_AFTER = timedelta(seconds=20)  # x the attempt number: WhatsApp gets a moment to come back
 
 
 async def _claim() -> InboundQueue | None:
@@ -50,8 +51,8 @@ async def _claim() -> InboundQueue | None:
 async def _reported_twice(item: InboundQueue) -> bool:
     """A held new-contact report (routers/webhook.py) whose message WATI also sent as "message":
     that one is answered, so this one is dropped - else the customer gets two answers."""
-    if item.hold_until is None:
-        return False
+    if item.hold_until is None or item.attempts > 1:
+        return False  # a retry's pause also sets hold_until; the check was already made on attempt 1
     from ..routers.webhook import SAME_MESSAGE_WINDOW
 
     created = item.created_at or utcnow()
@@ -76,6 +77,7 @@ async def _process(item: InboundQueue) -> None:
     limit = get_settings().queue_item_timeout_sec
     started = time.perf_counter()
     wati_calls = start_call_timing()
+    delivered = start_delivery_count()  # what reached the customer during this attempt
     outcome = "done"
     try:
         # One slow WhatsApp or speech-to-text call must never hold up every other customer behind it.
@@ -85,15 +87,38 @@ async def _process(item: InboundQueue) -> None:
             await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(status="done", error=None, updated_at=utcnow()))
     except Exception as e:  # noqa: BLE001
         outcome = "failed"
-        err = f"timed out after {limit}s" if isinstance(e, asyncio.TimeoutError) else str(e)
-        log.error("queue_item_failed", id=item.id, error=err)
-        if isinstance(e, asyncio.TimeoutError):
+        timed_out = isinstance(e, asyncio.TimeoutError)
+        err = f"timed out after {limit}s" if timed_out else str(e)
+        log.error("queue_item_failed", id=item.id, error=err, delivered=len(delivered))
+        if timed_out:
             await alerts.notify_throttled("queue_timeout", "A customer message took too long to handle", err, level="warning")
+        status, hold = _after_failure(item, e, timed_out, delivered)
+        if status == "done":
+            # Part of the answer already went out. Running the message again would send it twice.
+            err = f"{err} - {len(delivered)} message(s) had already reached the customer, so it was not run again"
+        elif status == "failed":
+            await alerts.notify_throttled("reply_not_sent", "A customer got no reply",
+                                          f"phone={item.phone_e164}\n{err}", level="warning")
         async with session_scope() as db:
-            status = "failed" if item.attempts >= MAX_ATTEMPTS else "queued"
-            await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(status=status, error=err[:2000], updated_at=utcnow()))
+            await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(
+                status=status, error=err[:2000], hold_until=hold, updated_at=utcnow()))
     finally:
         _log_timing(item, started, wati_calls, outcome)
+
+
+def _after_failure(item: InboundQueue, e: Exception, timed_out: bool, delivered: list[str]):
+    """(status, hold_until) for a message whose handling failed.
+
+    - something already reached the customer: done - never run it again, or they get it twice;
+    - nothing reached them and it may work later (timeout, WhatsApp down): queued again, after a pause;
+    - WhatsApp refused it, or out of attempts: failed (and reported).
+    Nothing the failed attempt changed was kept, so a retry starts from where the customer really is."""
+    if delivered:
+        return "done", None
+    transient = timed_out or (isinstance(e, ReplyNotSent) and e.transient) or not isinstance(e, ReplyNotSent)
+    if transient and item.attempts < MAX_ATTEMPTS:
+        return "queued", utcnow() + RETRY_AFTER * max(1, item.attempts)
+    return "failed", None
 
 
 def _log_timing(item: InboundQueue, started: float, wati_calls: list[int], outcome: str) -> None:

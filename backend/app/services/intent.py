@@ -42,16 +42,20 @@ class Parsed:
 
 
 # ---------------- regex layer ----------------
-# a code must contain a digit within its first 4 characters (rejects words like NUMBER / CODE)
-_CODE = r"((?=[A-Z\-/]{0,3}\d)[A-Z0-9][A-Z0-9\-/]{2,})"
+# a code must contain a digit within its first 7 characters (rejects words like NUMBER / CODE) -
+# real item codes carry up to 4 letters after FG: FGPO5445, FGLA16651
+_CODE = r"((?=[A-Z\-/]{0,6}\d)[A-Z0-9][A-Z0-9\-/]{2,})"
 # filler between the keyword and the code: "SO number is 45231", "so no: 45231", "SO - 45231", "PO nambar 7781"
 _FILL = r"[\s.:#=]*(?:no\.?|number|num|nambar|nmbr|code|नंबर|नम्बर|क्रमांक|कोड|નંબર|કોડ)?[\s.:#=]*(?:is|hai|che|hoy|है|છે|=|:)?[\s.:#=]*"
 # glued tokens keep their prefix: "PO-7781", "FG-2003", "SO45231", "FG 2003"
 _GLUED = re.compile(r"\b((SO|PO|FG)[-/ ]?\d[A-Z0-9\-/]*)\b", re.I)
+# FG followed by letters, then the number - the shape of the real item codes (FGPO5445, FGLA16651).
+# The whole token is the code; the letters belong to it.
+_FG_LETTERS = re.compile(r"\b(FG[A-Z]{1,4}-?\d[A-Z0-9\-/]*)\b", re.I)
 _SO = re.compile(r"\b(?:so|s\.o\.?|sales\s*order)\b" + _FILL + _CODE, re.I)
 _PO = re.compile(r"\b(?:po|p\.o\.?|purchase\s*order)\b" + _FILL + _CODE, re.I)
 _FG = re.compile(r"\b(?:fg|f\.g\.?|item\s*code|item)\b" + _FILL + _CODE, re.I)
-_BARE = re.compile(r"\b([A-Z]{0,3}-?\d{3,}[A-Z0-9\-/]*)\b", re.I)
+_BARE = re.compile(r"\b([A-Z]{0,6}-?\d{3,}[A-Z0-9\-/]*)\b", re.I)
 # NOTE: `\b` does not work after Devanagari/Gujarati vowel signs (they are combining marks, not \w),
 # so word endings are checked with an explicit lookahead instead.
 _END = r"(?=$|[\s.,!?।])"
@@ -90,7 +94,7 @@ def _strip_so(c: str) -> str:
     return re.sub(r"^SO[-/ ]?", "", c, flags=re.I)
 
 
-_CODE_WORDS = re.compile(r"\b(?:so|po|fg|no|number|num|code|item|id|s\.o\.?|p\.o\.?|f\.g\.?)\b|[A-Z]{0,3}[-/ ]?\d[A-Z0-9\-/]*", re.I)
+_CODE_WORDS = re.compile(r"\b(?:so|po|fg|no|number|num|code|item|id|s\.o\.?|p\.o\.?|f\.g\.?)\b|[A-Z]{0,6}[-/ ]?\d[A-Z0-9\-/]*", re.I)
 
 
 def detect_language(text: str) -> str | None:
@@ -174,6 +178,10 @@ def regex_parse(text: str, use_labels: bool = True, step: str | None = None) -> 
         else:
             continue
         glued_spans.append(m.span())
+    for m in _FG_LETTERS.finditer(t):
+        if not p.fg_code:
+            p.fg_code = _norm_code(m.group(1))
+            glued_spans.append(m.span())
 
     def _free(m: re.Match) -> bool:
         return not any(a <= m.start(1) < b for a, b in glued_spans)

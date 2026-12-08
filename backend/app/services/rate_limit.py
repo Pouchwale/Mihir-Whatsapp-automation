@@ -19,13 +19,22 @@ from ..config import get_settings
 from ..models import MessageLog, utcnow
 
 
-async def check(db: AsyncSession, phone: str) -> tuple[bool, bool]:
-    """Returns (allowed, just_exceeded). just_exceeded is True only on the first blocked message."""
+async def check(db: AsyncSession, phone: str, upto: MessageLog | None = None) -> tuple[bool, bool]:
+    """Returns (allowed, just_exceeded). just_exceeded is True only on the first blocked message.
+
+    `upto` is the message being handled. Only messages up to and including it count, in the window
+    before it arrived: messages that came in later (a burst, or a backlog built up while the server
+    woke) must not block the ones before them - otherwise every one of them is blocked, the first
+    blocked one included, and the "please slow down" note never goes out."""
     s = get_settings()
-    since = utcnow() - timedelta(minutes=s.rate_limit_window_min)
+    window = timedelta(minutes=s.rate_limit_window_min)
+    if upto is not None and upto.id is not None and upto.created_at is not None:
+        where = (MessageLog.id <= upto.id, MessageLog.created_at >= upto.created_at - window)
+    else:
+        where = (MessageLog.created_at >= utcnow() - window,)
     n = await db.scalar(
         select(func.count(MessageLog.id)).where(
-            MessageLog.phone_e164 == phone, MessageLog.direction == "in", MessageLog.created_at >= since
+            MessageLog.phone_e164 == phone, MessageLog.direction == "in", *where
         )
     )
     n = n or 0
