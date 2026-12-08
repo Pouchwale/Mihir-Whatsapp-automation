@@ -92,6 +92,11 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown()
         queue_worker.stop()
         worker.cancel()
+        try:
+            from .services.wati import close_http
+            await close_http()
+        except Exception:  # noqa: BLE001
+            pass
         await dispose_db()
 
 

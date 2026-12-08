@@ -15,6 +15,9 @@ customer can always answer by typing.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import time
 from collections import deque
 from datetime import datetime, timezone
 
@@ -30,6 +33,52 @@ from ..config import get_settings
 from .menus import LIST_ROWS_MAX, ROW_DESC_MAX, ROW_TITLE_MAX, SECTION_TITLE_MAX, BODY_MAX, FOOTER_MAX, HEADER_MAX, Options
 
 log = structlog.get_logger(__name__)
+
+# One connection to WATI, kept open between messages. Opening a new secure connection costs the
+# TLS handshake (about 0.5-1 s) on every send; reusing it pays that once. If WATI closes an idle
+# connection, httpx notices and opens a fresh one, so a send never fails because of this.
+KEEP_OPEN_SECONDS = 60
+_shared: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _http() -> httpx.AsyncClient:
+    """The shared WATI connection. One per event loop: a connection belongs to the loop that opened it."""
+    global _shared
+    loop = asyncio.get_running_loop()
+    if _shared is None or _shared[0] is not loop or _shared[1].is_closed:
+        _shared = (loop, httpx.AsyncClient(timeout=20, limits=httpx.Limits(
+            max_connections=20, max_keepalive_connections=5, keepalive_expiry=KEEP_OPEN_SECONDS)))
+    return _shared[1]
+
+
+async def close_http() -> None:
+    """At shutdown."""
+    global _shared
+    if _shared is not None:
+        client, _shared = _shared[1], None
+        await client.aclose()
+
+
+# How long each WATI call took. queue_worker starts a list per customer message, so the message's
+# own timing line can say how much of its time was spent waiting on WATI.
+_call_ms: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("wati_call_ms", default=None)
+
+
+def start_call_timing() -> list[int]:
+    calls: list[int] = []
+    _call_ms.set(calls)
+    return calls
+
+
+def _timed(method: str, path: str, status: int | None, started: float) -> None:
+    """One log line per WATI call. Only a clock read and a print, so it adds no real time.
+    Phone numbers in the path are masked."""
+    ms = round((time.perf_counter() - started) * 1000)
+    log.info("wati_call", method=method, path=re.sub(r"\d{6,}", "<phone>", path.split("?")[0]),
+             status=status, ms=ms)
+    calls = _call_ms.get()
+    if calls is not None:
+        calls.append(ms)
 
 V1_BUTTONS = "/api/v1/sendInteractiveButtonsMessage"
 V1_LIST = "/api/v1/sendInteractiveListMessage"
@@ -159,12 +208,14 @@ class WatiClient:
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=0.5, max=5), retry=retry_if_exception_type(WatiError), reraise=True)
     async def _post(self, path: str, params: dict | None = None, json: dict | None = None) -> dict:
+        started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                r = await client.post(self._url(path), headers=self._headers(), params=params, json=json)
+            r = await _http().post(self._url(path), headers=self._headers(), params=params, json=json, timeout=20)
         except httpx.HTTPError as e:
+            _timed("POST", path, None, started)
             await _observe(None, str(e), path)
             raise WatiError(str(e)) from e
+        _timed("POST", path, r.status_code, started)
         await _observe(r.status_code, r.text[:200], path)
         if r.status_code >= 500 or r.status_code == 429:
             raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
@@ -343,13 +394,15 @@ class WatiClient:
         headers = self._headers()
         if files is not None:
             headers.pop("Content-Type", None)  # httpx writes the multipart boundary itself
+        started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.request(method, self._url(path), headers=headers, params=params, json=json,
-                                         files=files)
+            r = await _http().request(method, self._url(path), headers=headers, params=params, json=json,
+                                      files=files, timeout=30)
         except httpx.HTTPError as e:
+            _timed(method, path, None, started)
             await _observe(None, str(e), path)
             raise WatiError(str(e)) from e
+        _timed(method, path, r.status_code, started)
         await _observe(r.status_code, r.text[:200], path)
         if r.status_code >= 500 or r.status_code == 429:
             raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
@@ -453,8 +506,7 @@ class WatiClient:
     async def _probe(self, path: str, params: dict | None = None) -> tuple[int | None, str]:
         """One read call. Returns (status, error text) - never raises."""
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                r = await client.get(self._url(path), headers=self._headers(), params=params)
+            r = await _http().get(self._url(path), headers=self._headers(), params=params, timeout=15)
             return r.status_code, r.text[:200]
         except httpx.HTTPError as e:
             return None, str(e)
@@ -506,11 +558,14 @@ class WatiClient:
         if self.mocked:
             fixture = get_settings().resolve_path("fixtures/voice_sample.ogg")
             return fixture.read_bytes() if fixture.exists() else b""
+        started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.get(self._url("/api/v1/getMedia"), headers=self._headers(), params={"fileName": file_name})
+            r = await _http().get(self._url("/api/v1/getMedia"), headers=self._headers(), params={"fileName": file_name},
+                                  timeout=30)
         except httpx.HTTPError as e:
+            _timed("GET", "/api/v1/getMedia", None, started)
             raise WatiError(str(e)) from e
+        _timed("GET", "/api/v1/getMedia", r.status_code, started)
         if r.status_code != 200:
             raise WatiError(f"getMedia {r.status_code}")
         return r.content
@@ -518,11 +573,13 @@ class WatiClient:
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=0.5, max=5), retry=retry_if_exception_type(WatiError), reraise=True)
     async def _get(self, path: str, params: dict | None = None) -> dict:
+        started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                r = await client.get(self._url(path), headers=self._headers(), params=params)
+            r = await _http().get(self._url(path), headers=self._headers(), params=params, timeout=20)
         except httpx.HTTPError as e:
+            _timed("GET", path, None, started)
             raise WatiError(str(e)) from e
+        _timed("GET", path, r.status_code, started)
         if r.status_code >= 500 or r.status_code == 429:
             raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
         if r.status_code >= 400:
@@ -714,8 +771,7 @@ class WatiClient:
 
     async def _delete(self, path: str) -> dict:
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                r = await client.delete(self._url(path), headers=self._headers())
+            r = await _http().delete(self._url(path), headers=self._headers(), timeout=20)
         except httpx.HTTPError as e:
             raise WatiError(str(e)) from e
         if r.status_code >= 500 or r.status_code == 429:
