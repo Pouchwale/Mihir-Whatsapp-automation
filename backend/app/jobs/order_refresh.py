@@ -13,7 +13,7 @@ from ..adapters import get_source, map_rows
 from ..config import get_settings
 from ..db import session_scope
 from ..models import OrderCache, SyncRun, utcnow
-from ..services import alerts, auto_updates, backup
+from ..services import alerts, auto_updates, backup, row_filter
 
 log = structlog.get_logger(__name__)
 _lock = asyncio.Lock()
@@ -32,6 +32,9 @@ class Preview:
     skipped: int = 0
     skipped_rows: list[dict] = field(default_factory=list)
     sample: list[dict] = field(default_factory=list)
+    row_filter: dict = field(default_factory=dict)
+    # per column: the different parts found and how many rows hold each (for the filter tick boxes)
+    column_choices: dict = field(default_factory=dict)
     error: str | None = None
     at: str = ""
 
@@ -45,6 +48,10 @@ last_preview: Preview | None = None
 def _missing_text(missing: list[str], s) -> str:
     return ("column(s) not found in the table: " + ", ".join(f"{m} -> '{s.orders_column_map.get(m)}'" for m in missing)
             + " - pick the right column, or remove it if your table does not have one")
+
+
+def _filter(raw_rows: list[dict], s) -> row_filter.Filtered:
+    return row_filter.apply(raw_rows, s.orders_filter_column, s.orders_filter_values, s.orders_filter_mode)
 
 
 def _sample(row, s) -> dict:
@@ -65,13 +72,18 @@ async def test_fetch(settings=None) -> Preview:
     src = get_source(s)
     try:
         fr = await src.fetch()
-        mr = map_rows(fr.raw_rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
+        flt = _filter(fr.raw_rows, s)
+        mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
         sample = [_sample(r, s) for r in mr.rows[:5]]
-        p = Preview(ok=not mr.missing, source=fr.description, headers=mr.headers, resolved=mr.resolved, warnings=mr.warnings,
-                    missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows), skipped=mr.skipped,
-                    skipped_rows=mr.skipped_rows, sample=sample, at=utcnow().isoformat())
+        warnings = ([flt.note()] if flt.on and not flt.error else []) + mr.warnings
+        p = Preview(ok=not mr.missing and not flt.error, source=fr.description, headers=mr.headers, resolved=mr.resolved,
+                    warnings=warnings, missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows),
+                    skipped=mr.skipped, skipped_rows=mr.skipped_rows, sample=sample, row_filter=flt.to_dict(),
+                    column_choices=row_filter.choices(fr.raw_rows), at=utcnow().isoformat())
         if mr.missing:
             p.error = _missing_text(mr.missing, s)
+        elif flt.error:
+            p.error = flt.error
     except Exception as e:  # noqa: BLE001
         p = Preview(ok=False, source=src.describe(), error=str(e), at=utcnow().isoformat())
     if settings is None:
@@ -87,9 +99,12 @@ async def run() -> SyncRun:
         run_row.source = src.describe()
         try:
             fr = await src.fetch()
-            mr = map_rows(fr.raw_rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
+            flt = _filter(fr.raw_rows, s)
+            if flt.error:
+                raise ValueError(flt.error)
+            mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
             run_row.raw_headers = json.dumps(mr.headers, ensure_ascii=False)
-            run_row.warnings = json.dumps(mr.warnings, ensure_ascii=False)
+            run_row.warnings = json.dumps(([flt.note()] if flt.on else []) + mr.warnings, ensure_ascii=False)
             run_row.total_rows = len(fr.raw_rows)
             run_row.accepted = len(mr.rows)
             run_row.rejected = mr.skipped
@@ -98,6 +113,8 @@ async def run() -> SyncRun:
             if mr.missing:
                 raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
             if not mr.rows:
+                if flt.on and fr.raw_rows:
+                    raise ValueError(f"the row filter left no rows ({flt.note()}); keeping last good cache")
                 raise ValueError("source returned 0 usable rows; keeping last good cache")
             now = utcnow()
             async with session_scope() as db:

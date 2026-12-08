@@ -432,6 +432,14 @@ export interface Preview {
   /** rows the import would leave out, and why */
   skipped: number; skipped_rows: Record<string, string | number | null>[];
   backup?: BackupInfo;
+  /** the "only keep rows where…" rule as it ran */
+  row_filter?: RowFilterResult;
+  /** per column with few different values: its parts (Front, Back…) and whole values, with row counts */
+  column_choices?: Record<string, { parts: { value: string; rows: number }[]; values: { value: string; rows: number }[] }>;
+}
+export interface RowFilterResult {
+  on: boolean; column: string; wanted: string[]; mode: string; kept: number; left_out: number;
+  left_out_by_value: Record<string, number>; note: string; error: string | null;
 }
 export interface OrdersSource {
   source: string; format: string; file_path: string | null; api_url: string; api_method: string; api_key_in: string; api_key_name: string;

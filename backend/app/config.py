@@ -138,6 +138,11 @@ class Settings(BaseSettings):
     # How an order is known to be a customer's: the name on both sides byte-for-byte (the original
     # rule), or the customer code on both sides. Code needs a code column in both data sets.
     orders_match_by: Literal["name", "code"] = "name"
+    # Keep only rows whose column holds the ticked parts, e.g. Panels must include Front.
+    # Off when the column or the list is empty. any = at least one ticked part, all = every one.
+    orders_filter_column: str = ""
+    orders_filter_values: str = ""
+    orders_filter_mode: Literal["any", "all"] = "any"
     order_refresh_minutes: int = 5
     orders_stale_minutes: int = 30
 

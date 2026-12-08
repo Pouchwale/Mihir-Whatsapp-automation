@@ -212,6 +212,94 @@ function useConnForm() {
   return { data, error, reload, vals, set, str, num, obj, field, errors, msg, setMsg, busy, setBusy, save, draft, dirty: Object.keys(changed).length > 0 };
 }
 
+// ---------------- orders: keep only some rows ----------------
+const partsOf = (v: string) => v.split(/\s*[+,/&;|]\s*/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+/** "Only use rows where Panels includes Front": pick a column, tick the parts a row must have. */
+function RowFilter({ f, test }: { f: ReturnType<typeof useConnForm>; test: Preview | null }) {
+  const column = f.str("orders_filter_column", "");
+  const ticked = f.str("orders_filter_values", "").split(",").map((x) => x.trim()).filter(Boolean);
+  const mode = f.str("orders_filter_mode", "any");
+  const choices = test?.column_choices ?? {};
+  const columns = Array.from(new Set([...Object.keys(choices), ...(column ? [column] : [])]));
+  const found = Object.entries(choices).find(([k]) => k.trim().toLowerCase() === column.trim().toLowerCase())?.[1];
+  const on = !!column && ticked.length > 0;
+  const want = ticked.map((t) => t.toLowerCase());
+  const keeps = (value: string) => {
+    const have = new Set(partsOf(value));
+    return mode === "all" ? want.every((w) => have.has(w)) : want.some((w) => have.has(w));
+  };
+  const setTicked = (list: string[]) => f.set("orders_filter_values", list.join(", "));
+  const toggle = (v: string) => setTicked(ticked.some((t) => t.toLowerCase() === v.toLowerCase())
+    ? ticked.filter((t) => t.toLowerCase() !== v.toLowerCase()) : [...ticked, v]);
+  const outcome = (found?.values ?? []).map((v) => ({ ...v, kept: on ? keeps(v.value) : true }));
+  const kept = outcome.filter((o) => o.kept).reduce((n, o) => n + o.rows, 0);
+  const total = outcome.reduce((n, o) => n + o.rows, 0);
+
+  return (
+    <div className="border-t border-slate-100 pt-3 space-y-2">
+      <div>
+        <div className="font-medium text-sm">Only use some rows</div>
+        <div className="text-xs text-slate-500">Leave out rows the bot should never show a customer, e.g. keep only rows whose <b>Panels</b> include <b>Front</b>. Rows left out are not loaded at all.</div>
+      </div>
+      <div className="grid sm:grid-cols-2 gap-3">
+        <Row label="Column" hint={columns.length ? "Columns with a few repeating values." : "Press Test connection to list the columns."}>
+          <select className="input w-full" value={column} onChange={(e) => { f.set("orders_filter_column", e.target.value); setTicked([]); }}>
+            <option value="">No filter - use every row</option>
+            {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </Row>
+        {ticked.length > 1 && (
+          <Row label="A row is kept when it has">
+            <select className="input w-full" value={mode} onChange={(e) => f.set("orders_filter_mode", e.target.value)}>
+              <option value="any">any one of the ticked values</option>
+              <option value="all">all of the ticked values</option>
+            </select>
+          </Row>
+        )}
+      </div>
+      {column && (
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-slate-700">Keep rows whose {column} include{ticked.length > 1 ? (mode === "all" ? " all of" : " any of") : ""}:</div>
+          {found ? (
+            <div className="flex flex-wrap gap-2">
+              {found.parts.filter((p) => p.value).map((p) => {
+                const isOn = ticked.some((t) => t.toLowerCase() === p.value.toLowerCase());
+                return (
+                  <label key={p.value} className={`cursor-pointer rounded-full border px-3 py-1 text-xs ${isOn ? "border-emerald-600 bg-emerald-50 text-emerald-800 font-semibold" : "border-slate-300 text-slate-600"}`}>
+                    <input type="checkbox" className="mr-1.5 align-middle" checked={isOn} onChange={() => toggle(p.value)} />
+                    {p.value} <span className="opacity-60">({p.rows})</span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-xs text-amber-700">Press <b>Test connection</b> to load the values in {column}.{ticked.length ? ` Ticked now: ${ticked.join(", ")}.` : ""}</div>
+          )}
+          {on && <div className="text-xs text-slate-500">A blank {column} is always left out while this is on.</div>}
+          {found && on && (
+            <div className="rounded-lg border border-slate-200 overflow-hidden">
+              <div className="bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">{kept} of {total} rows kept, {total - kept} left out</div>
+              <table className="w-full text-xs">
+                <tbody>
+                  {outcome.map((o) => (
+                    <tr key={o.value} className="border-t border-slate-100">
+                      <td className="px-3 py-1">{o.value || <i className="text-slate-400">(blank)</i>}</td>
+                      <td className="px-3 py-1 text-right text-slate-500">{o.rows} rows</td>
+                      <td className={`px-3 py-1 text-right font-semibold ${o.kept ? "text-emerald-700" : "text-rose-600"}`}>{o.kept ? "Shown" : "Hidden"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {column && !ticked.length && found && <div className="text-xs text-amber-700">Nothing ticked yet, so every row is still used.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------------- orders ----------------
 function OrdersConnection() {
   const f = useConnForm();
@@ -304,6 +392,8 @@ function OrdersConnection() {
             <Row label="Excel sheet (optional)" hint="Leave empty for the first sheet."><Text value={f.str("orders_sheet", "")} onChange={(v) => f.set("orders_sheet", v)} /></Row>
           )}
         </div>
+
+        <RowFilter f={f} test={test} />
 
         <div className="border-t border-slate-100 pt-3 grid sm:grid-cols-2 gap-3">
           <Row label="Check for new data every" hint="Minutes. Lower means fresher status, more calls to your PPC system.">

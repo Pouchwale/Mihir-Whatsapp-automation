@@ -53,6 +53,9 @@ _F = [
     Field("orders_column_map", "orders", "map"),
     Field("orders_custom_columns", "orders", "columns"),
     Field("orders_match_by", "orders", "choice", choices=("name", "code")),
+    Field("orders_filter_column", "orders", "str"),
+    Field("orders_filter_values", "orders", "str"),
+    Field("orders_filter_mode", "orders", "choice", choices=("any", "all")),
     Field("order_refresh_minutes", "orders", "int", min=1, max=1440),
     Field("orders_stale_minutes", "orders", "int", min=2, max=10080),
     # ---- customers (SAP B1 Excel) ----
