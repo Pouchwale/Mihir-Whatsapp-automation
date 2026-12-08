@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import MenuPreview from "../MenuPreview";
 import { Badge, Empty, ErrorBox, OUTCOME_TONE, fmt, usePoll } from "../ui";
 
 export default function Messages() {
-  const [phone, setPhone] = useState("");
+  const [params] = useSearchParams();
+  const [phone, setPhone] = useState(params.get("phone") ?? "");  // opened from another page for one number
   const [q, setQ] = useState("");
   const [direction, setDirection] = useState("");
   const [outcome, setOutcome] = useState("");

@@ -449,6 +449,86 @@ async def list_new_customers(db: AsyncSession = Depends(get_db)):
     return out
 
 
+NEW_NUMBERS_MAX = 5000
+
+
+@api.get("/new-customers/all")
+async def all_new_numbers(db: AsyncSession = Depends(get_db)):
+    """Every number that is not in the customer list and wrote in, whether or not it finished a
+    sign-up workflow - plus anyone who signed up and has since become a customer. The page filters,
+    counts and charts these itself, so its tiles, chart and table always agree."""
+    from ..models import Workflow
+    from ..services import bot_mode
+
+    m = MessageLog
+    seen = {phone: (first, last, n) for phone, first, last, n in (await db.execute(
+        select(m.phone_e164, func.min(m.created_at), func.max(m.created_at), func.count(m.id))
+        .where(m.direction == "in").group_by(m.phone_e164)
+        .order_by(func.max(m.created_at).desc()).limit(NEW_NUMBERS_MAX))).all()}
+    signups = {r.phone_e164: r for r in (await db.execute(select(NewCustomer))).scalars()}
+    phones = set(seen) | set(signups)
+    known = set((await db.execute(select(Customer.phone_e164).where(Customer.phone_e164.in_(phones))))
+                .scalars()) if phones else set()
+    # known customers are not new - unless they signed up first and were added to SAP since
+    phones = {p for p in phones if p not in known or p in signups}
+    if not phones:
+        return {"rows": [], "workflows": []}
+
+    # the WhatsApp name and the last thing they wrote, from their newest message
+    names: dict[str, str] = {}
+    for phone, payload in (await db.execute(
+            select(InboundQueue.phone_e164, InboundQueue.payload)
+            .where(InboundQueue.phone_e164.in_(phones)).order_by(InboundQueue.id.desc()))).all():
+        if phone in names:
+            continue
+        try:
+            names[phone] = str((json.loads(payload or "{}") or {}).get("senderName") or "").strip()[:120]
+        except (ValueError, AttributeError):
+            names[phone] = ""
+    last_text: dict[str, str] = {}
+    for phone, text, transcript in (await db.execute(
+            select(m.phone_e164, m.text, m.transcript)
+            .where(m.phone_e164.in_(phones), m.direction == "in").order_by(m.id.desc()))).all():
+        if phone not in last_text:
+            last_text[phone] = str(transcript or text or "")[:200]
+    used: dict[str, set[str]] = {}
+    for phone, step in (await db.execute(
+            select(m.phone_e164, m.step_after).where(m.phone_e164.in_(phones), m.step_after.like("WF:%"))
+            .group_by(m.phone_e164, m.step_after))).all():
+        used.setdefault(phone, set()).add(str(step)[3:])
+    titles = {w.key: w.title for w in (await db.execute(select(Workflow))).scalars()}
+
+    rows = []
+    for phone in phones:
+        first, last, n_in = seen.get(phone, (None, None, 0))
+        sign = signups.get(phone)
+        details: dict = {}
+        if sign is not None:
+            try:
+                got = json.loads(sign.details or "{}")
+                details = got if isinstance(got, dict) else {}
+            except ValueError:
+                details = {}
+        status = "customer_now" if phone in known else "signed_up" if sign is not None else "wrote_only"
+        wa_name = (sign.whatsapp_name if sign is not None else None) or names.get(phone, "")
+        keys = sorted(used.get(phone, set()) | ({sign.workflow_key} if sign is not None and sign.workflow_key else set()))
+        rows.append({
+            "phone": phone, "status": status,
+            "name": (new_customer_name(sign) if sign is not None else "") or wa_name,
+            "whatsapp_name": wa_name, "details": details,
+            "signup_workflow": (sign.workflow_key or "") if sign is not None else "",
+            "workflows": keys,
+            "first_at": _dt(first or (sign.created_at if sign is not None else None)),
+            "last_at": _dt(last or (sign.updated_at if sign is not None else None)),
+            "signed_up_at": _dt(sign.created_at) if sign is not None else None,
+            "messages_in": n_in or 0, "last_text": last_text.get(phone, ""),
+            "is_test": bot_mode.is_test_number(phone),
+        })
+    rows.sort(key=lambda r: r["last_at"] or "", reverse=True)
+    wf_keys = sorted({k for r in rows for k in r["workflows"]})
+    return {"rows": rows, "workflows": [{"key": k, "title": titles.get(k, k)} for k in wf_keys]}
+
+
 @api.delete("/new-customers/{phone}")
 async def delete_new_customer(phone: str, db: AsyncSession = Depends(get_db)):
     row = await db.get(NewCustomer, phone.strip())

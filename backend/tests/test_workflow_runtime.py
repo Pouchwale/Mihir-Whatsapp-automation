@@ -616,3 +616,27 @@ async def test_the_dashboard_lists_and_removes_new_customers():
         assert rows[0]["details"] == {"company": "Acme Foods"} and rows[0]["in_customer_list"] is False
         assert (await c.delete(f"/admin/api/new-customers/{UNKNOWN}", headers=H)).json() == {"ok": True}
         assert (await c.get("/admin/api/new-customers", headers=H)).json() == []
+
+
+async def test_new_customers_lists_every_new_number_not_only_sign_ups():
+    """A new number that only said "hi" is listed too (as wrote-only, with its WhatsApp name);
+    a sign-up shows what it told us; a known customer is never on the list."""
+    from app.routers.webhook import enqueue
+
+    await publish("New customer onboarding", onboarding(triggers={"unknown_customer": True}))
+    await say_as(UNKNOWN, "hello", "Asha")
+    await say_as(UNKNOWN, "Acme Foods", "Asha")
+    other = "910000000001"
+    async with session_scope() as db:
+        await enqueue(db, {"id": f"t-{uuid.uuid4().hex}", "waId": other, "type": "text", "text": "price of pouches?",
+                           "senderName": "Ravi", "eventType": "message"})
+    await send(SHREE, "hi")  # a customer from the Excel
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        got = (await c.get("/admin/api/new-customers/all", headers=H)).json()
+    rows = {r["phone"]: r for r in got["rows"]}
+    assert set(rows) == {UNKNOWN, other}
+    assert rows[UNKNOWN]["status"] == "signed_up" and rows[UNKNOWN]["name"] == "Acme Foods"
+    assert rows[UNKNOWN]["details"] == {"company": "Acme Foods"}
+    assert rows[other]["status"] == "wrote_only" and rows[other]["name"] == "Ravi" and rows[other]["messages_in"] == 1
+    assert rows[other]["last_text"] == "price of pouches?" and rows[other]["first_at"]
+    assert [w["key"] for w in got["workflows"]] == rows[UNKNOWN]["workflows"]

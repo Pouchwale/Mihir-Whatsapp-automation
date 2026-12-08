@@ -228,6 +228,7 @@ export const api = {
   deleteTeamMember: (id: number) => req<{ ok: boolean }>(`/team/${id}`, { method: "DELETE" }),
   // --- numbers that signed up through a workflow ---
   newCustomers: () => req<NewCustomerRow[]>("/new-customers"),
+  newNumbers: () => req<NewNumbers>("/new-customers/all"),
   deleteNewCustomer: (phone: string) => req<{ ok: boolean }>(`/new-customers/${phone}`, { method: "DELETE" }),
   // --- the AI assistant (Groq): builds run as jobs the editor polls ---
   aiStatus: () => req<AiStatus>("/workflows/ai/status"),
@@ -330,6 +331,25 @@ export type {
   HandoverInfo, NewCustomerRow, RoutingOverview, SimTurn, TeamMember, WfIssue, WfVersion, WorkflowDetail,
   WorkflowDoc, WorkflowRunInfo, WorkflowSummary,
 };
+
+/** Every number not in the customer list that wrote in (the New customers page). */
+export type NewNumberStatus = "wrote_only" | "signed_up" | "customer_now";
+export interface NewNumberRow {
+  phone: string;
+  status: NewNumberStatus;
+  name: string;
+  whatsapp_name: string;
+  details: Record<string, string>;
+  signup_workflow: string;
+  workflows: string[];
+  first_at: string | null;
+  last_at: string | null;
+  signed_up_at: string | null;
+  messages_in: number;
+  last_text: string;
+  is_test: boolean;
+}
+export interface NewNumbers { rows: NewNumberRow[]; workflows: { key: string; title: string }[] }
 
 /** What one member's form sends; everything is optional except the name. */
 export interface TeamMemberIn { name: string; wati_email?: string; wati_team?: string; note?: string; active?: boolean }
