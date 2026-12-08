@@ -193,12 +193,23 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
         # an unprefixed number means an item, not an order. A tapped option is an exact string the
         # regex already understands, so it never needs the AI call.
         session = await get_or_create_session(db, phone)
+        # Two switches (top bar): the Workflow bot and the order-status bot. Test numbers always get both.
+        bot_on = bot_mode.bot_answers(phone)
         # Live workflows get the first look (the order is in workflow/runtime.py). With none switched
         # on this is one cached lookup, and everything below runs exactly as it always has.
-        if not voice_blocked:
-            handled = await workflows.handle(db, session, phone, text, payload)
+        if bot_mode.workflows_answer(phone) and (not voice_blocked or not bot_on):
+            handled = await workflows.handle(db, session, phone, None if voice_blocked else text, payload,
+                                             bot_on=bot_on)
             if handled is not None:
                 return _workflow_result(handled, phone, text, transcript, msg_type, in_row, bound)
+        if not bot_on:
+            # The order-status bot is switched off and no workflow took the message: the one "our team
+            # will reply" note, as when everything is Offline - never the bot's menu.
+            if in_row:
+                in_row.outcome = "bot_offline"
+            bound.info("order_bot_off_not_answered")
+            note = await _offline_note(db, phone, text)
+            return ProcessResult(phone, text, transcript, note, "bot_offline", None, replies=[note] if note else None)
         parsed = await intent.parse(text or "", allow_ai=(msg_type != "interactive"), step=session.step)
         # one customer message can produce several bot messages (greeting, then the language question)
         outcomes = await step(db, session, parsed, from_audio, voice_blocked=voice_blocked)

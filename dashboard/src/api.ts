@@ -553,7 +553,8 @@ export const people = {
   remove: (id: number) => req<{ ok: boolean }>(`/users/${id}`, { method: "DELETE" }),
 };
 
-export interface BotState { mode: "live" | "offline"; changed_at: string | null; changed_by: string | null; reason: string | null; test_numbers: string[] }
+export type BotTarget = "all" | "bot" | "workflows";
+export interface BotState { mode: "live" | "offline"; bot: "live" | "offline"; workflows: "live" | "offline"; changed_at: string | null; changed_by: string | null; reason: string | null; test_numbers: string[] }
 export interface WatiLive {
   state: "up" | "down" | "unknown" | "simulated"; since: string | null; reason: string; last_ok_at: string | null;
   last_fail_at: string | null; last_inbound_at: string | null; last_check_at: string | null;
@@ -578,7 +579,8 @@ function qs2(f: Record<string, unknown>): string {
 
 export const system = {
   bot: () => req<BotState>("/system/bot"),
-  setBot: (mode: "live" | "offline", reason = "") => req<BotState>("/system/bot", { method: "POST", body: JSON.stringify({ mode, reason }) }),
+  setBot: (mode: "live" | "offline", reason = "", target: BotTarget = "all") =>
+    req<BotState>("/system/bot", { method: "POST", body: JSON.stringify({ mode, reason, target }) }),
   wati: () => req<WatiLive>("/system/wati"),
   watiHistory: () => req<{ at: string; state: string; reason: string | null }[]>("/system/wati/history"),
   watiCheck: () => req<WatiLive>("/system/wati/check", { method: "POST" }),

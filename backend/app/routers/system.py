@@ -40,6 +40,8 @@ async def bot_state():
 class BotIn(BaseModel):
     mode: str
     reason: str = ""
+    # "bot" = the order-status bot, "workflows" = the Workflow bot, "all" = both (the old master switch)
+    target: str = "all"
 
 
 @router.post("/bot")
@@ -47,19 +49,31 @@ async def set_bot(body: BotIn, request: Request, user: User | None = Depends(req
                   x_stepup_token: str | None = Header(default=None)):
     if body.mode not in bot_mode.MODES:
         raise HTTPException(400, "Mode is live or offline.")
-    action = f"bot_{body.mode}"
+    if body.target not in bot_mode.TARGETS:
+        raise HTTPException(400, "Switch the bot, the workflows or all.")
+    # both at once keeps the old action names (bot_live / bot_offline)
+    action = {"all": "bot", "bot": "orderbot", "workflows": "workflows"}[body.target] + f"_{body.mode}"
     if user is not None and not auth.use_stepup(x_stepup_token or "", user.id, action):
         raise stepup_required(action)
-    before = bot_mode.mode()
+    before = {k: bot_mode.state()[k] for k in ("bot", "workflows")}
     who = activity.current.get().name
-    st = await bot_mode.set_mode(body.mode, who, body.reason)
-    await activity.record("bot", f"bot_{body.mode}", target="bot", detail={"from": before, "to": body.mode,
-                                                                           "reason": body.reason})
+    st = await bot_mode.set_mode(body.mode, who, body.reason, body.target)
+    await activity.record("bot", action, target=body.target, detail={"from": before, "to": body.mode,
+                                                                    "reason": body.reason})
     tests = ", ".join(st["test_numbers"]) or "none set"
-    await alerts.notify(f"Bot switched {body.mode.upper()} by {who}",
-                        ("Customers get replies again." if body.mode == "live" else
-                         f"Customers get NO replies until it is switched back. Test numbers still work: {tests}.")
-                        + (f"\nReason: {body.reason}" if body.reason else ""), level="warning", topic="bot_mode")
+    name = {"all": "Bot", "bot": "Order-status bot", "workflows": "Workflow bot"}[body.target]
+    now = (f"Order-status bot: {st['bot'].upper()}. Workflow bot: {st['workflows'].upper()}.")
+    if st["mode"] == "offline":
+        effect = f"Customers get NO replies until one is switched back. Test numbers still work: {tests}."
+    elif st["bot"] == "offline":
+        effect = "Only workflows answer customers; the order-status bot never does."
+    elif st["workflows"] == "offline":
+        effect = "Only the order-status bot answers customers; workflows reach test numbers only."
+    else:
+        effect = "Customers get replies from workflows, with the order-status bot as the backup."
+    await alerts.notify(f"{name} switched {body.mode.upper()} by {who}",
+                        f"{now} {effect}" + (f"\nReason: {body.reason}" if body.reason else ""),
+                        level="warning", topic="bot_mode")
     return st
 
 

@@ -45,6 +45,10 @@ MIN_PASSWORD = 10
 STEPUP_ACTIONS = {
     "bot_live": "switch the bot LIVE (customers will get replies)",
     "bot_offline": "switch the bot OFFLINE (customers will get no replies)",
+    "workflows_live": "switch the Workflow bot LIVE (workflows answer customers)",
+    "workflows_offline": "switch the Workflow bot OFFLINE (no workflow answers customers)",
+    "orderbot_live": "switch the order-status bot LIVE",
+    "orderbot_offline": "switch the order-status bot OFFLINE (only workflows answer customers)",
     "restore_backup": "restore the database from a backup (current data is replaced)",
     "delete_user": "remove a person's access",
     "change_admin": "add or change an owner / admin account",

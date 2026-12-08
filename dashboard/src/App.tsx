@@ -135,7 +135,8 @@ function WatiBadge() {
   );
 }
 
-/** The bot's master switch. Changing it asks for the password and a one-time code (api.ts handles the 428). */
+/** The two switches: the order-status bot and the Workflow bot. Changing either asks for the password
+ *  and a one-time code (api.ts handles the 428). Both Offline = customers get no automatic replies. */
 function BotSwitch() {
   const [s, setS] = useState<BotState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -147,22 +148,41 @@ function BotSwitch() {
     return () => clearInterval(id);
   }, []);
   if (!s) return null;
-  const live = s.mode === "live";
-  const flip = async () => {
-    const next = live ? "offline" : "live";
-    const msg = live
-      ? `Take the bot OFFLINE? Customers will get NO replies until it is switched back. Test numbers still work${s.test_numbers.length ? ` (${s.test_numbers.join(", ")})` : " (none set)"}.`
-      : "Switch the bot LIVE? Every customer will get replies again.";
+  const tests = s.test_numbers.length ? ` (${s.test_numbers.join(", ")})` : " (none set)";
+  const flip = async (target: "bot" | "workflows") => {
+    const on = (target === "bot" ? s.bot : s.workflows) === "live";
+    const other = (target === "bot" ? s.workflows : s.bot) === "live";
+    const next = on ? "offline" : "live";
+    const name = target === "bot" ? "the Bot (order-status bot)" : "the Workflow bot";
+    let msg: string;
+    if (on && !other) {
+      msg = `Take ${name} OFFLINE? The other one is already offline, so customers will get NO automatic replies. Test numbers still work${tests}.`;
+    } else if (on && target === "bot") {
+      msg = "Take the Bot OFFLINE? Only workflows will answer customers - make sure your main workflow is switched on. "
+        + "Messages no workflow answers get one \"our team will reply\" note.";
+    } else if (on) {
+      msg = `Take the Workflow bot OFFLINE? No workflow will answer customers; the Bot answers everyone. Test numbers still get workflows${tests}.`;
+    } else {
+      msg = `Switch ${name} LIVE? It answers every customer again.`;
+    }
     if (!confirm(msg)) return;
     setBusy(true); setErr(null);
-    try { setS(await system.setBot(next)); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    try { setS(await system.setBot(next, "", target)); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  const pill = (target: "bot" | "workflows", label: string) => {
+    const live = (target === "bot" ? s.bot : s.workflows) === "live";
+    return (
+      <button onClick={() => flip(target)} disabled={busy}
+        title={err || `${label}: ${live ? "online" : "offline"}${s.changed_by ? ` - last changed by ${s.changed_by}` : ""}`}
+        className={`btn !h-8 ${live ? "bg-emerald-50 text-emerald-800" : "bg-pw-orange text-white"}`}>
+        <Power className="w-3.5 h-3.5" /> {label} {live ? "online" : "offline"}
+      </button>
+    );
   };
   return (
     <div className="flex items-center gap-2">
-      <button onClick={flip} disabled={busy} title={err || (s.changed_by ? `Changed by ${s.changed_by}` : "")}
-        className={`btn !h-8 ${live ? "bg-emerald-50 text-emerald-800" : "bg-pw-orange text-white"}`}>
-        <Power className="w-3.5 h-3.5" /> Bot {live ? "live" : "offline"}
-      </button>
+      {pill("bot", "Bot")}
+      {pill("workflows", "Workflow bot")}
     </div>
   );
 }

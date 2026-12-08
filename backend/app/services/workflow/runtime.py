@@ -35,7 +35,7 @@ from sqlalchemy import func, select, update
 from ...config import get_settings
 from ...db import session_scope
 from ...models import MessageLog, NewCustomer, Session, Workflow, WorkflowRun, WorkflowVersion, utcnow
-from .. import alerts, handover, menus, replies
+from .. import alerts, bot_mode, handover, menus, replies
 from .. import team
 from .. import repeat
 from ..intent import Parsed, regex_parse
@@ -277,11 +277,23 @@ def step_label(key: str) -> str:
     return f"WF:{key}"[:20]
 
 
-async def handle(db, session: Session, phone: str, text: str | None, payload: dict | None = None) -> Handled | None:
-    """Let a live workflow answer this message. None means it is the order-status bot's."""
+# A workflow broke and the order-status bot is switched off: one honest line instead of silence.
+FAILED_TEXT = {
+    "en": "Sorry, something went wrong on our side. Please type *menu* to start again - our team will also reply here.",
+    "hi": "माफ़ कीजिए, हमारी तरफ़ कुछ गड़बड़ हो गई। फिर से शुरू करने के लिए *menu* लिखें - हमारी टीम भी यहीं जवाब देगी।",
+    "gu": "માફ કરશો, અમારી બાજુ કંઈક ખોટું થયું. ફરી શરૂ કરવા *menu* લખો - અમારી ટીમ પણ અહીં જવાબ આપશે.",
+}
+
+
+async def handle(db, session: Session, phone: str, text: str | None, payload: dict | None = None, *,
+                 bot_on: bool = True) -> Handled | None:
+    """Let a live workflow answer this message. None means it is the order-status bot's.
+
+    `bot_on` False: the order-status bot is switched off, so workflows answer everything they can -
+    a voice note or an empty message opens the main workflow, and a failure gets one short line."""
     said = (text or "").strip()
     media = media_of(payload)
-    if (not said and not media) or not phone:
+    if not phone or (not said and not media and bot_on):
         return None
     conv: _Conv | None = None
     run: WorkflowRun | None = None
@@ -297,15 +309,34 @@ async def handle(db, session: Session, phone: str, text: str | None, payload: di
         conv = _Conv(db, session, phone, _system(customer, payload, phone, session, signed_up=signed_up),
                      known=customer is not None)
         conv.media = media
+        if not said and not bot_on and not (media and run is not None and run.status != "done"):
+            # nothing to read (a voice note we cannot hear, a sticker) and no bot to fall back on:
+            # the main workflow's menu, so the customer always has something to tap
+            main = main_of(live, phone)
+            if main is None:
+                return None
+            if run is not None and run.status != "done":
+                _finish(run, f"started {main.key} again")
+            return await _start(conv, run, main, MAIN_TRIGGER, conv.session.language)
         return await _route(conv, run, live, said, known=customer is not None)
     except Exception as e:  # noqa: BLE001 - a broken workflow must never leave a customer unanswered
         log.error("workflow_failed", phone=phone, error=str(e), tb=traceback.format_exc())
-        await alerts.notify_throttled("workflow_failed", "A workflow failed - the order-status bot answered instead",
+        await alerts.notify_throttled("workflow_failed", "A workflow failed - the order-status bot answered instead"
+                                      if bot_on else "A workflow failed - the customer was asked to type menu",
                                       f"phone={phone}\n{e}", level="warning")
         stuck = (conv.run if conv else None) or run
         if stuck is not None:
             _finish(stuck, "error")
-        return None
+        if bot_on:
+            return None
+        lang = session.language if session.language in LANGS else "en"
+        msg = FAILED_TEXT[lang]
+        try:
+            await wati.send_text(phone, msg)
+            db.add(MessageLog(phone_e164=phone, direction="out", msg_type="text", text=msg, outcome="workflow_failed"))
+        except Exception as e2:  # noqa: BLE001
+            log.warning("workflow_failed_note_not_sent", phone=phone, error=str(e2))
+        return Handled(stuck.workflow_key if stuck is not None else "", [engine.Message(text=msg)], code="workflow_failed")
 
 
 async def _route(conv: _Conv, run: WorkflowRun | None, live: list[LiveWorkflow], said: str, *,
@@ -564,6 +595,11 @@ def _finish(run: WorkflowRun, why: str, at: datetime | None = None) -> None:
 async def _order_status_menu(conv: _Conv, language: str) -> None:
     """Hand the conversation to the order-status bot at its main menu."""
     from ..state_machine import step  # lazy: the order-status bot must never depend on workflows
+
+    if not bot_mode.bot_answers(conv.phone):
+        # the order-status bot is switched off: the workflow's last message stands on its own
+        log.info("order_status_menu_skipped_bot_off", phone=conv.phone)
+        return
 
     s = conv.session
     lang = language if language in LANGS else None
