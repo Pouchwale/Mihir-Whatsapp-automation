@@ -9,11 +9,11 @@ import json
 from datetime import timedelta
 
 import structlog
-from sqlalchemy import select, text, update
+from sqlalchemy import func, or_, select, text, update
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import InboundQueue, utcnow
+from ..models import InboundQueue, MessageLog, utcnow
 from ..services import alerts
 from ..services.processor import process_payload
 
@@ -30,7 +30,9 @@ async def _claim() -> InboundQueue | None:
     UPDATE actually changed a row owns that id, so two workers can never claim the same message."""
     for _ in range(5):  # a lost race just means someone else took that one; try the next
         async with session_scope() as db:
-            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued").order_by(InboundQueue.id).limit(1))
+            ready = or_(InboundQueue.hold_until.is_(None), InboundQueue.hold_until <= utcnow())
+            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued", ready)
+                                     .order_by(InboundQueue.id).limit(1))
             if row_id is None:
                 return None
             res = await db.execute(
@@ -43,7 +45,31 @@ async def _claim() -> InboundQueue | None:
     return None
 
 
+async def _reported_twice(item: InboundQueue) -> bool:
+    """A held new-contact report (routers/webhook.py) whose message WATI also sent as "message":
+    that one is answered, so this one is dropped - else the customer gets two answers."""
+    if item.hold_until is None:
+        return False
+    from ..routers.webhook import SAME_MESSAGE_WINDOW
+
+    created = item.created_at or utcnow()
+    async with session_scope() as db:
+        other = await db.scalar(select(func.count(InboundQueue.id)).where(
+            InboundQueue.phone_e164 == item.phone_e164, InboundQueue.id != item.id, InboundQueue.hold_until.is_(None),
+            InboundQueue.created_at >= created - SAME_MESSAGE_WINDOW, InboundQueue.created_at <= created + SAME_MESSAGE_WINDOW))
+        if not other:
+            return False
+        await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(
+            status="done", error="also reported as \"message\" - answered once, there", updated_at=utcnow()))
+        if item.message_log_id:
+            await db.execute(update(MessageLog).where(MessageLog.id == item.message_log_id).values(outcome="duplicate"))
+    log.info("queue_item_reported_twice", id=item.id, phone_e164=item.phone_e164)
+    return True
+
+
 async def _process(item: InboundQueue) -> None:
+    if await _reported_twice(item):
+        return
     payload = json.loads(item.payload)
     limit = get_settings().queue_item_timeout_sec
     try:

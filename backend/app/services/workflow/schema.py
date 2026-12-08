@@ -56,7 +56,23 @@ ACTION_TYPES = ("tags", "assign", "chat_status", "subscribe", "template", "delay
 CHAT_STATUSES = ("open", "pending", "solved", "block")
 HTTP_METHODS = ("GET", "POST")
 DELAY_MAX_SEC = 600  # WATI caps its Time Delay node at 10 minutes
-INPUT_KINDS = ("buttons", "list", "text", "language", "data_list")
+INPUT_KINDS = ("buttons", "list", "text", "language", "data_list", "facilities")
+
+# ---------------- the facility menu ----------------
+# A "facilities" question is the main menu built from the workflows that are live right now: each
+# facility (All my orders, Raise a complaint, ...) is its own workflow, and its row is shown only
+# while that workflow is switched on. Rows sit in groups - a group opens a short sub-menu with a
+# Back row; a group with one facility opens it directly; an empty group is not shown.
+FACILITIES_SOURCE = "@facilities"
+FACILITY_GROUPS: dict[str, dict[str, str]] = {
+    "orders": {"en": "My orders", "hi": "मेरे ऑर्डर", "gu": "મારા ઓર્ડર"},
+    "products": {"en": "Products & designs", "hi": "प्रोडक्ट और डिज़ाइन", "gu": "પ્રોડક્ટ અને ડિઝાઇન"},
+    "help": {"en": "Help & contact", "hi": "मदद और संपर्क", "gu": "મદદ અને સંપર્ક"},
+}
+FACILITY_AUDIENCES = ("customers", "new", "both")
+FACILITY_BACK = {"en": "⬅ Back", "hi": "⬅ वापस", "gu": "⬅ પાછા"}
+FACILITY_BACK_WORDS = ("back", "go back", "previous", "वापस", "पीछे", "પાછા", "પાછળ")
+FACILITY_SUB_TEXT = {"en": "Choose an option:", "hi": "एक विकल्प चुनें:", "gu": "એક વિકલ્પ પસંદ કરો:"}
 CONDITION_OPS = ("eq", "ne", "contains", "starts_with", "ends_with", "gt", "gte", "lt", "lte",
                  "is_set", "is_empty", "between")
 VALIDATE_TYPES = ("any", "number", "email", "phone", "regex", "date", "url", "time", "file", "location", "lookup")
@@ -96,7 +112,8 @@ MEDIA_TYPES = ("image", "video", "document", "audio")
 _VAR_NAME = re.compile(r"^[a-z][a-z0-9_]{0,29}$")
 _NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Read-only facts a workflow may test but never assign.
-SYSTEM_VARS = ("sys.language", "sys.phone", "sys.customer_name", "sys.verified", "sys.api_status",
+SYSTEM_VARS = ("sys.language", "sys.language_chosen", "sys.phone", "sys.customer_name", "sys.verified", "sys.signed_up",
+               "sys.support", "sys.api_status",
                "sys.api_error", "sys.hour", "sys.time", "sys.weekday", "sys.date")
 # India does not change its clocks, so a fixed offset is exact - and needs no timezone database.
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -261,6 +278,13 @@ def ports_of(node: dict) -> list[tuple[str, str]]:
             labels = spec.get("language_labels") or {}
             out.extend((option_port(code), str(labels.get(code) or "").strip() or LANGUAGE_NAMES[code])
                        for code in offered_languages(spec))
+        elif spec.get("kind") == "facilities":
+            # The facility rows start their own workflows; only the fixed rows the owner added here
+            # (Change language, ...) lead somewhere in this workflow - and "Nothing switched on".
+            for o in spec.get("options") or []:
+                if isinstance(o, dict) and o.get("value"):
+                    out.append((option_port(str(o["value"])), text_of(o.get("label"), "en") or str(o["value"])))
+            out.append(("empty", "No facility switched on"))
         elif spec.get("kind") == "data_list":
             # One exit, never one per row: the rows are only known while a customer is talking.
             out.extend([("next", "They chose one"), ("default", "Anything else"),
@@ -337,8 +361,8 @@ def walk_strings(doc: dict) -> list[dict]:
             add(nid, "header", "Header", n.get("header"), menus.HEADER_MAX, required=False)
         if kind == "question":
             spec = n.get("input") or {}
-            is_list = spec.get("kind") in ("list", "data_list")
-            if spec.get("kind") in ("buttons", "list", "language", "data_list"):
+            is_list = spec.get("kind") in ("list", "data_list", "facilities")
+            if spec.get("kind") in ("buttons", "list", "language", "data_list", "facilities"):
                 add(nid, "header", "Header", n.get("header"), menus.HEADER_MAX, required=False)
                 add(nid, "footer", "Footer", n.get("footer"), menus.FOOTER_MAX, required=False)
             if is_list:
@@ -390,10 +414,18 @@ def triggers_of(doc: dict) -> dict:
             keywords.append({"text": str(k["text"]).strip()[:60], "match": match})
     menu = raw.get("menu") if isinstance(raw.get("menu"), dict) else {}
     label = menu.get("label") if isinstance(menu.get("label"), dict) else {}
+    desc = menu.get("description") if isinstance(menu.get("description"), dict) else {}
     return {"keywords": keywords,
             "menu": {"enabled": bool(menu.get("enabled")),
-                     "label": {lg: str(label.get(lg) or "").strip() for lg in LANGS}},
-            "unknown_customer": bool(raw.get("unknown_customer"))}
+                     "label": {lg: str(label.get(lg) or "").strip() for lg in LANGS},
+                     # where the row sits in the main workflow's facility menu, and who sees it
+                     "group": menu.get("group") if menu.get("group") in FACILITY_GROUPS else "",
+                     "audience": menu.get("audience") if menu.get("audience") in FACILITY_AUDIENCES else "customers",
+                     "description": {lg: str(desc.get(lg) or "").strip() for lg in LANGS}},
+            "unknown_customer": bool(raw.get("unknown_customer")),
+            # The main workflow: answers every message no keyword claims, from customers and new numbers
+            # alike, so the order-status bot is only the backup for when a workflow fails.
+            "main": bool(raw.get("main"))}
 
 
 def digits(phone: str) -> str:
@@ -415,9 +447,12 @@ def describe_triggers(doc: dict) -> list[str]:
     how = {"contains": " (anywhere in a message)", "similar": " (or a similar spelling)"}
     out = [f'"{k["text"]}"' + how.get(k["match"], "") for k in t["keywords"]]
     if t["menu"]["enabled"] and t["menu"]["label"]["en"]:
-        out.append(f'Main-menu button "{t["menu"]["label"]["en"]}"')
+        group = FACILITY_GROUPS.get(t["menu"]["group"], {}).get("en")
+        out.append(f'Main-menu row "{t["menu"]["label"]["en"]}"' + (f" under {group}" if group else ""))
     if t["unknown_customer"]:
         out.append("New numbers (not in the customer list)")
+    if t["main"]:
+        out.append("Every other message (main workflow)")
     return out
 
 

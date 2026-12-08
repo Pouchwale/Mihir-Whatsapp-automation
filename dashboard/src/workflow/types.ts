@@ -30,7 +30,7 @@ export type MediaType = "image" | "video" | "document" | "audio";
 export const MEDIA_TYPES: MediaType[] = ["image", "video", "document", "audio"];
 export const CHAT_STATUSES = ["open", "pending", "solved", "block"] as const;
 export const DELAY_MAX_SEC = 600;  // WATI caps its Time Delay node at 10 minutes
-export type InputKind = "buttons" | "list" | "text" | "language" | "data_list";
+export type InputKind = "buttons" | "list" | "text" | "language" | "data_list" | "facilities";
 export type CondOp =
   | "eq" | "ne" | "contains" | "starts_with" | "ends_with"
   | "gt" | "gte" | "lt" | "lte" | "is_set" | "is_empty" | "between";
@@ -389,6 +389,10 @@ export function portsOf(node: WfNode): { port: string; label: string }[] {
     // one exit, never one per row: which rows there are is only known while a customer is talking
     out.push({ port: "next", label: "They chose one" }, { port: "default", label: "Anything else" },
       { port: "empty", label: "Nothing to show" });
+  } else if (spec.kind === "facilities") {
+    // the facility rows start their own workflows; only the rows drawn here lead on in this one
+    for (const o of spec.options ?? []) out.push({ port: `opt:${o.value}`, label: o.label.en || o.value });
+    out.push({ port: "empty", label: "No facility switched on" });
   } else if (spec.kind === "buttons" || spec.kind === "list") {
     for (const o of spec.options ?? []) out.push({ port: `opt:${o.value}`, label: o.label.en || o.value });
     // WATI's "default" route: the customer typed instead of tapping. Optional.
@@ -449,27 +453,57 @@ export interface KeywordTrigger {
   match: "exact" | "contains" | "similar";
 }
 
+/** The groups of the main workflow's facility menu. Mirrors schema.FACILITY_GROUPS. */
+export const FACILITY_GROUPS = {
+  orders: "My orders",
+  products: "Products & designs",
+  help: "Help & contact",
+} as const;
+export type FacilityGroup = keyof typeof FACILITY_GROUPS | "";
+export type FacilityAudience = "customers" | "new" | "both";
+
+export interface MenuTrigger {
+  enabled: boolean;
+  label: I18n;
+  /** the group it sits under in the main workflow's menu ("" = a row of its own at the top) */
+  group: FacilityGroup;
+  /** who sees it: numbers in the customer list, new numbers, or both */
+  audience: FacilityAudience;
+  /** the grey line under the row */
+  description: I18n;
+}
+
 export interface Triggers {
   keywords: KeywordTrigger[];
-  /** a row in the order-status bot's main menu */
-  menu: { enabled: boolean; label: I18n };
+  /** a row in the main menu - the main workflow's facility menu, and the order-status bot's */
+  menu: MenuTrigger;
   /** numbers that are not in the customer list */
   unknown_customer: boolean;
+  /** the main workflow: every message nothing else claims, from customers and new numbers alike */
+  main: boolean;
 }
 
 /** How a workflow starts, normalised the same way as schema.triggers_of on the server. */
 export function triggersOf(doc: WorkflowDoc): Triggers {
   const raw = (doc.settings?.triggers ?? {}) as {
     keywords?: (string | Partial<KeywordTrigger>)[];
-    menu?: { enabled?: boolean; label?: I18n };
+    menu?: Partial<MenuTrigger>;
     unknown_customer?: boolean;
+    main?: boolean;
   };
   return {
     keywords: (raw.keywords ?? []).map((k) => (typeof k === "string"
       ? { text: k, match: "exact" as const }
       : { text: k.text ?? "", match: k.match === "contains" || k.match === "similar" ? k.match : ("exact" as const) })),
-    menu: { enabled: !!raw.menu?.enabled, label: raw.menu?.label ?? {} },
+    menu: {
+      enabled: !!raw.menu?.enabled,
+      label: raw.menu?.label ?? {},
+      group: raw.menu?.group && raw.menu.group in FACILITY_GROUPS ? raw.menu.group : "",
+      audience: raw.menu?.audience === "new" || raw.menu?.audience === "both" ? raw.menu.audience : "customers",
+      description: raw.menu?.description ?? {},
+    },
     unknown_customer: !!raw.unknown_customer,
+    main: !!raw.main,
   };
 }
 
@@ -478,8 +512,11 @@ export function describeTriggers(doc: WorkflowDoc): string[] {
   const t = triggersOf(doc);
   const out = t.keywords.filter((k) => k.text.trim())
     .map((k) => `"${k.text.trim()}"${k.match === "contains" ? " (anywhere in a message)" : k.match === "similar" ? " (or a similar spelling)" : ""}`);
-  if (t.menu.enabled && t.menu.label.en?.trim()) out.push(`Main-menu button "${t.menu.label.en.trim()}"`);
+  if (t.menu.enabled && t.menu.label.en?.trim()) {
+    out.push(`Main-menu row "${t.menu.label.en.trim()}"${t.menu.group ? ` under ${FACILITY_GROUPS[t.menu.group]}` : ""}`);
+  }
   if (t.unknown_customer) out.push("New numbers (not in the customer list)");
+  if (t.main) out.push("Every other message (main workflow)");
   return out;
 }
 
@@ -492,7 +529,10 @@ export interface RoutingWorkflow {
   for_everyone: boolean;
   keywords: KeywordTrigger[];
   menu_label: string;
+  menu_group: FacilityGroup;
+  menu_audience: FacilityAudience;
   unknown_customer: boolean;
+  main: boolean;
   idle_minutes: number;
   jumps_to: string[];
   reached_from: string[];
@@ -503,7 +543,11 @@ export interface RoutingWorkflow {
 export interface RoutingOverview {
   workflows: RoutingWorkflow[];
   main_menu: Record<Lang, string[]>;
+  /** the main workflow's facility menu at the top level, with what each group opens */
+  facility_menu?: Record<"customers" | "new", { title: string; items: string[] }[]>;
   new_numbers: string | null;
+  /** the main workflow switched on for everyone, if any */
+  main: string | null;
   conflicts: string[];
   /** the owner's own phones, from Settings */
   test_numbers: string[];

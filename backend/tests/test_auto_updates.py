@@ -169,7 +169,7 @@ async def test_a_new_order_line_is_sent_only_when_asked_for(auto, monkeypatch):
 
 
 async def test_changing_a_test_order_sends_like_a_real_change(auto):
-    tester = "917777700001"
+    tester = "916666666666"
     wati.outbox.clear()
     async with client() as c:
         try:

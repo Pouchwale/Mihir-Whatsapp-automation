@@ -1,0 +1,436 @@
+{
+ "schema": 1,
+ "title": "Order status (facility)",
+ "description": "Customers pick an order, then an item, and see where it is. Shown in the main menu under My orders.",
+ "start": "find_orders",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Order status",
+     "hi": "ऑर्डर स्टेटस",
+     "gu": "ઓર્ડર સ્ટેટસ"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "Where one order is, item by item",
+     "hi": "एक ऑर्डर कहाँ है, हर आइटम के साथ",
+     "gu": "એક ઓર્ડર ક્યાં છે, દરેક આઇટમ સાથે"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "find_orders",
+   "type": "data",
+   "title": "Their orders",
+   "x": 40,
+   "y": 40,
+   "source": "orders",
+   "find": "all",
+   "group": "so",
+   "sort": "newest",
+   "limit": 10,
+   "store": "orders",
+   "save": {
+    "so": "so_no",
+    "so_status": "real_status"
+   },
+   "list_line": "SO {so_no} - {real_status}"
+  },
+  {
+   "id": "one_order",
+   "type": "condition",
+   "title": "Only one order?",
+   "x": 40,
+   "y": 260,
+   "branches": [
+    {
+     "id": "one",
+     "label": "Yes",
+     "when": {
+      "var": "orders_count",
+      "op": "eq",
+      "value": "1"
+     }
+    }
+   ]
+  },
+  {
+   "id": "pick_so",
+   "type": "question",
+   "title": "Which order",
+   "x": 380,
+   "y": 40,
+   "store": "so",
+   "text": {
+    "en": "Which order would you like the status of?",
+    "hi": "आप किस ऑर्डर का स्टेटस देखना चाहते हैं?",
+    "gu": "તમે કયા ઓર્ડરનું સ્ટેટસ જોવા માંગો છો?"
+   },
+   "input": {
+    "kind": "data_list",
+    "from": "orders",
+    "title_field": "so_no",
+    "description_field": "",
+    "button_text": {
+     "en": "Choose an order",
+     "hi": "ऑर्डर चुनें",
+     "gu": "ઓર્ડર પસંદ કરો"
+    },
+    "show": "auto"
+   }
+  },
+  {
+   "id": "find_items",
+   "type": "data",
+   "title": "Items in that order",
+   "x": 720,
+   "y": 40,
+   "source": "orders",
+   "find": "so",
+   "match": "{so}",
+   "group": "line",
+   "sort": "as_is",
+   "limit": 10,
+   "store": "items",
+   "list_line": "{fg_item_code} - {real_status}",
+   "save": {
+    "item": "fg_item_code",
+    "item_fg_description": "fg_description",
+    "item_status": "real_status"
+   }
+  },
+  {
+   "id": "one_item",
+   "type": "condition",
+   "title": "Only one item?",
+   "x": 720,
+   "y": 260,
+   "branches": [
+    {
+     "id": "one",
+     "label": "Yes",
+     "when": {
+      "var": "items_count",
+      "op": "eq",
+      "value": "1"
+     }
+    }
+   ]
+  },
+  {
+   "id": "pick_item",
+   "type": "question",
+   "title": "Which item",
+   "x": 1060,
+   "y": 40,
+   "store": "item",
+   "text": {
+    "en": "Which item in SO {so}?",
+    "hi": "SO {so} में कौन सा आइटम?",
+    "gu": "SO {so} માં કઈ આઇટમ?"
+   },
+   "input": {
+    "kind": "data_list",
+    "from": "items",
+    "title_field": "fg_item_code",
+    "description_field": "fg_description",
+    "button_text": {
+     "en": "Choose an item",
+     "hi": "आइटम चुनें",
+     "gu": "આઇટમ પસંદ કરો"
+    },
+    "show": "auto"
+   }
+  },
+  {
+   "id": "show_item",
+   "type": "message",
+   "title": "The item's status",
+   "x": 1400,
+   "y": 40,
+   "text": {
+    "en": "*SO {so} · {item}*\n{item_fg_description}\nStatus: *{item_status}*",
+    "hi": "*SO {so} · {item}*\n{item_fg_description}\nस्टेटस: *{item_status}*",
+    "gu": "*SO {so} · {item}*\n{item_fg_description}\nસ્ટેટસ: *{item_status}*"
+   }
+  },
+  {
+   "id": "show_order",
+   "type": "message",
+   "title": "The order's status",
+   "x": 1400,
+   "y": 260,
+   "text": {
+    "en": "*SO {so}*\nStatus: *{so_status}*",
+    "hi": "*SO {so}*\nस्टेटस: *{so_status}*",
+    "gu": "*SO {so}*\nસ્ટેટસ: *{so_status}*"
+   }
+  },
+  {
+   "id": "no_orders",
+   "type": "question",
+   "title": "No open orders",
+   "x": 380,
+   "y": 300,
+   "store": "next",
+   "text": {
+    "en": "I could not find an open order for this number yet. Our team can check it for you.",
+    "hi": "इस नंबर पर अभी कोई ऑर्डर नहीं मिला। हमारी टीम आपके लिए जाँच कर सकती है।",
+    "gu": "આ નંબર પર હજી કોઈ ઓર્ડર મળ્યો નથી. અમારી ટીમ તમારા માટે તપાસ કરી શકે છે."
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "team",
+      "label": {
+       "en": "Talk to our team",
+       "hi": "टीम से बात करें",
+       "gu": "ટીમ સાથે વાત કરો"
+      }
+     },
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 720,
+   "y": 520,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1060,
+   "y": 520,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  },
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 1740,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "Anything else?",
+    "hi": "और कुछ?",
+    "gu": "બીજું કંઈ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "another",
+      "label": {
+       "en": "Another order",
+       "hi": "दूसरा ऑर्डर",
+       "gu": "બીજો ઓર્ડર"
+      }
+     },
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 2080,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 2080,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e3",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  },
+  {
+   "id": "e4",
+   "from": "find_orders",
+   "port": "found",
+   "to": "one_order"
+  },
+  {
+   "id": "e5",
+   "from": "find_orders",
+   "port": "none",
+   "to": "no_orders"
+  },
+  {
+   "id": "e6",
+   "from": "one_order",
+   "port": "branch:one",
+   "to": "find_items"
+  },
+  {
+   "id": "e7",
+   "from": "one_order",
+   "port": "else",
+   "to": "pick_so"
+  },
+  {
+   "id": "e8",
+   "from": "pick_so",
+   "port": "next",
+   "to": "find_items"
+  },
+  {
+   "id": "e9",
+   "from": "pick_so",
+   "port": "empty",
+   "to": "no_orders"
+  },
+  {
+   "id": "e10",
+   "from": "find_items",
+   "port": "found",
+   "to": "one_item"
+  },
+  {
+   "id": "e11",
+   "from": "find_items",
+   "port": "none",
+   "to": "show_order"
+  },
+  {
+   "id": "e12",
+   "from": "one_item",
+   "port": "branch:one",
+   "to": "show_item"
+  },
+  {
+   "id": "e13",
+   "from": "one_item",
+   "port": "else",
+   "to": "pick_item"
+  },
+  {
+   "id": "e14",
+   "from": "pick_item",
+   "port": "next",
+   "to": "show_item"
+  },
+  {
+   "id": "e15",
+   "from": "pick_item",
+   "port": "empty",
+   "to": "show_order"
+  },
+  {
+   "id": "e16",
+   "from": "show_item",
+   "port": "next",
+   "to": "again"
+  },
+  {
+   "id": "e17",
+   "from": "show_order",
+   "port": "next",
+   "to": "again"
+  },
+  {
+   "id": "e18",
+   "from": "again",
+   "port": "opt:another",
+   "to": "find_orders"
+  },
+  {
+   "id": "e19",
+   "from": "no_orders",
+   "port": "opt:team",
+   "to": "to_support"
+  },
+  {
+   "id": "e20",
+   "from": "no_orders",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e21",
+   "from": "no_orders",
+   "port": "opt:done",
+   "to": "bye"
+  }
+ ]
+}

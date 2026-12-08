@@ -1,0 +1,213 @@
+{
+ "schema": 1,
+ "title": "Dispatch details (facility)",
+ "description": "Lists the order lines whose status says dispatched; transport details come from the team.",
+ "start": "find",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Dispatch details",
+     "hi": "डिस्पैच जानकारी",
+     "gu": "ડિસ્પેચ માહિતી"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "Which of your items have left our factory",
+     "hi": "आपके कौन से आइटम फैक्ट्री से निकल चुके हैं",
+     "gu": "તમારી કઈ આઇટમ ફેક્ટરીમાંથી નીકળી ગઈ છે"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "find",
+   "type": "data",
+   "title": "Dispatched lines",
+   "x": 40,
+   "y": 40,
+   "source": "orders",
+   "find": "all",
+   "group": "line",
+   "sort": "newest",
+   "limit": 10,
+   "store": "sent",
+   "list_line": "SO {so_no} · {fg_item_code}: {real_status}",
+   "filter": [
+    {
+     "field": "real_status",
+     "op": "contains",
+     "value": "dispatch"
+    }
+   ]
+  },
+  {
+   "id": "show",
+   "type": "message",
+   "title": "The list",
+   "x": 380,
+   "y": 40,
+   "text": {
+    "en": "*Dispatched*\n{sent_list}",
+    "hi": "*डिस्पैच हो चुके*\n{sent_list}",
+    "gu": "*ડિસ્પેચ થઈ ગયેલા*\n{sent_list}"
+   }
+  },
+  {
+   "id": "none",
+   "type": "message",
+   "title": "Nothing dispatched",
+   "x": 380,
+   "y": 260,
+   "text": {
+    "en": "Nothing on this number has been dispatched yet.",
+    "hi": "इस नंबर पर अभी कुछ भी डिस्पैच नहीं हुआ है।",
+    "gu": "આ નંબર પર હજી કંઈ ડિસ્પેચ થયું નથી."
+   }
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 1060,
+   "y": 400,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1400,
+   "y": 400,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  },
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 720,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "Need the transport or LR details?",
+    "hi": "ट्रांसपोर्ट या LR की जानकारी चाहिए?",
+    "gu": "ટ્રાન્સપોર્ટ અથવા LR ની માહિતી જોઈએ છે?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "team",
+      "label": {
+       "en": "Ask our team",
+       "hi": "टीम से पूछें",
+       "gu": "ટીમને પૂછો"
+      }
+     },
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 1060,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 1060,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e3",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  },
+  {
+   "id": "e4",
+   "from": "find",
+   "port": "found",
+   "to": "show"
+  },
+  {
+   "id": "e5",
+   "from": "find",
+   "port": "none",
+   "to": "none"
+  },
+  {
+   "id": "e6",
+   "from": "show",
+   "port": "next",
+   "to": "again"
+  },
+  {
+   "id": "e7",
+   "from": "none",
+   "port": "next",
+   "to": "again"
+  },
+  {
+   "id": "e8",
+   "from": "again",
+   "port": "opt:team",
+   "to": "to_support"
+  }
+ ]
+}

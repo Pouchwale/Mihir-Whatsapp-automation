@@ -1,0 +1,220 @@
+{
+ "schema": 1,
+ "title": "Talk to our team (facility)",
+ "description": "Hands the chat to a person: customers to Support, new numbers to Sales. Out of hours it says when the team will reply.",
+ "start": "sunday",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Talk to our team",
+     "hi": "टीम से बात करें",
+     "gu": "ટીમ સાથે વાત કરો"
+    },
+    "group": "help",
+    "audience": "both",
+    "description": {
+     "en": "Chat with a person from PouchWale",
+     "hi": "PouchWale के किसी व्यक्ति से बात करें",
+     "gu": "PouchWale ની વ્યક્તિ સાથે વાત કરો"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "sunday",
+   "type": "condition",
+   "title": "Sunday?",
+   "x": 40,
+   "y": 40,
+   "branches": [
+    {
+     "id": "sun",
+     "label": "Sunday",
+     "when": {
+      "var": "sys.weekday",
+      "op": "eq",
+      "value": "Sun"
+     }
+    }
+   ]
+  },
+  {
+   "id": "hours",
+   "type": "condition",
+   "title": "Working hours?",
+   "x": 40,
+   "y": 260,
+   "branches": [
+    {
+     "id": "open",
+     "label": "10:00 to 19:00",
+     "when": {
+      "var": "sys.time",
+      "op": "between",
+      "value": "10:00-19:00"
+     }
+    }
+   ]
+  },
+  {
+   "id": "open",
+   "type": "message",
+   "title": "Connecting",
+   "x": 380,
+   "y": 260,
+   "text": {
+    "en": "Sure. Please write your question here - a person from our team will reply.",
+    "hi": "ज़रूर। कृपया अपना सवाल यहाँ लिखें - हमारी टीम का एक व्यक्ति जवाब देगा।",
+    "gu": "ચોક્કસ. કૃપા કરીને તમારો પ્રશ્ન અહીં લખો - અમારી ટીમની એક વ્યક્તિ જવાબ આપશે."
+   }
+  },
+  {
+   "id": "closed",
+   "type": "message",
+   "title": "Out of hours",
+   "x": 380,
+   "y": 40,
+   "text": {
+    "en": "Our team works Monday to Saturday, 10 am to 7 pm. Please write your question here and we will reply as soon as we are back.",
+    "hi": "हमारी टीम सोमवार से शनिवार, सुबह 10 से शाम 7 बजे तक काम करती है। कृपया अपना सवाल यहाँ लिखें, हम लौटते ही जवाब देंगे।",
+    "gu": "અમારી ટીમ સોમવારથી શનિવાર, સવારે 10 થી સાંજે 7 વાગ્યા સુધી કામ કરે છે. કૃપા કરીને તમારો પ્રશ્ન અહીં લખો, અમે પાછા આવતાં જ જવાબ આપીશું."
+   }
+  },
+  {
+   "id": "who",
+   "type": "condition",
+   "title": "Customer or new number?",
+   "x": 720,
+   "y": 40,
+   "branches": [
+    {
+     "id": "customer",
+     "label": "In the customer list",
+     "when": {
+      "var": "sys.verified",
+      "op": "eq",
+      "value": "yes"
+     }
+    }
+   ]
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 1060,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1400,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  },
+  {
+   "id": "to_sales",
+   "type": "assign",
+   "title": "Give it to Sales (set your WATI team)",
+   "x": 1060,
+   "y": 240,
+   "to": "team",
+   "teams": [
+    "Sales"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_sales_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1400,
+   "y": 240,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "to_sales",
+   "port": "on_error",
+   "to": "to_sales_busy"
+  },
+  {
+   "id": "e3",
+   "from": "who",
+   "port": "branch:customer",
+   "to": "to_support"
+  },
+  {
+   "id": "e4",
+   "from": "who",
+   "port": "else",
+   "to": "to_sales"
+  },
+  {
+   "id": "e5",
+   "from": "sunday",
+   "port": "branch:sun",
+   "to": "closed"
+  },
+  {
+   "id": "e6",
+   "from": "sunday",
+   "port": "else",
+   "to": "hours"
+  },
+  {
+   "id": "e7",
+   "from": "hours",
+   "port": "branch:open",
+   "to": "open"
+  },
+  {
+   "id": "e8",
+   "from": "hours",
+   "port": "else",
+   "to": "closed"
+  },
+  {
+   "id": "e9",
+   "from": "open",
+   "port": "next",
+   "to": "who"
+  },
+  {
+   "id": "e10",
+   "from": "closed",
+   "port": "next",
+   "to": "who"
+  }
+ ]
+}

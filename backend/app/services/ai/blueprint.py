@@ -346,6 +346,8 @@ def _settings(bp: dict, base: dict | None, three: bool) -> dict:
             "keywords": [{"text": str(k).strip()[:60], "match": "exact"} for k in tr.get("keywords") or [] if str(k).strip()],
             "menu": {"enabled": bool(label), "label": {"en": label, "hi": "", "gu": ""}},
             "unknown_customer": bool(tr.get("new_numbers")),
+            # the AI does not decide which workflow is the main one; an edit keeps the owner's choice
+            "main": bool(((out.get("triggers") or {}) if isinstance(out.get("triggers"), dict) else {}).get("main")),
         }
     return out
 

@@ -269,9 +269,11 @@ function QuestionPanel({ node, doc, lang, set, sideBySide }: {
   const input = node.input ?? { kind: "buttons" as InputKind };
   const options = input.options ?? [];
   const fromData = input.kind === "data_list";
-  const isList = input.kind === "list" || fromData;
-  const choice = input.kind === "buttons" || input.kind === "list";
-  const cap = isList ? LIMITS.listRows : LIMITS.buttons;
+  const facilities = input.kind === "facilities";
+  const isList = input.kind === "list" || fromData || facilities;
+  const choice = input.kind === "buttons" || input.kind === "list" || facilities;
+  // the facility menu keeps room for the facilities: at most 3 rows of the owner's own
+  const cap = facilities ? 3 : isList ? LIMITS.listRows : LIMITS.buttons;
   const titleMax = isList ? LIMITS.rowTitle : LIMITS.buttonText;
   const setInput = (patch: Partial<typeof input>) => set({ input: { ...input, ...patch } });
   const setOption = (i: number, patch: Partial<WfOption>) =>
@@ -359,8 +361,25 @@ function QuestionPanel({ node, doc, lang, set, sideBySide }: {
           <option value="text">They type it</option>
           <option value="language">Choose a language</option>
           <option value="data_list">A list from your data (their own orders)</option>
+          <option value="facilities">The main menu: your live facilities</option>
         </select>
       </label>
+
+      {facilities && (
+        <div className="text-[11px] text-slate-600 bg-sky-50 border border-sky-200 rounded p-2 space-y-1">
+          <div>
+            Lists every workflow switched on with <b>Show in the main menu</b> (its Start settings), grouped under
+            My orders, Products &amp; designs and Help &amp; contact. A group opens a short menu with a Back row; a
+            group with only one facility opens it straight away. Customers and new numbers each see only what is
+            meant for them.
+          </div>
+          <div>
+            Tapping a facility starts its workflow. Rows you add below (up to 3, e.g. <i>Change language</i>) sit
+            at the end and lead on in this workflow. <b>No facility switched on</b> is where it goes when there is
+            nothing to show.
+          </div>
+        </div>
+      )}
 
       {input.kind === "language" && <LanguageButtons input={input} setInput={setInput} />}
       {fromData && <DataListPanel node={node} doc={doc} input={input} setInput={setInput} lang={lang} sideBySide={sideBySide} />}
@@ -419,9 +438,9 @@ function QuestionPanel({ node, doc, lang, set, sideBySide }: {
                 <>
                   <Field label="Description (optional)" path={`input.options.${i}.description`} value={o.description} onChange={(description) => setOption(i, { description })}
                     lang={lang} max={LIMITS.rowDesc} sideBySide={sideBySide} />
-                  <Field label="Section (optional)" path={`input.options.${i}.section`} value={o.section} onChange={(section) => setOption(i, { section })}
+                  {!facilities && <Field label="Section (optional)" path={`input.options.${i}.section`} value={o.section} onChange={(section) => setOption(i, { section })}
                     lang={lang} max={LIMITS.sectionTitle} sideBySide={sideBySide}
-                    hint="Rows with the same section title are grouped under it." />
+                    hint="Rows with the same section title are grouped under it." />}
                 </>
               )}
             </div>
@@ -431,11 +450,11 @@ function QuestionPanel({ node, doc, lang, set, sideBySide }: {
             onClick={() => setInput({ options: [...options, { value: `o${Date.now().toString(36)}`, label: { en: "" } }] })}>
             + Add {isList ? "row" : "button"}{options.length >= cap ? ` (max ${cap})` : ""}
           </button>
-          <div className="text-[11px] text-slate-500 bg-slate-50 rounded p-2">
+          {!facilities && <div className="text-[11px] text-slate-500 bg-slate-50 rounded p-2">
             <b>Anything else</b>: connect this exit to choose what happens when the customer types instead of
             tapping. Left unconnected, the question simply asks again.
-          </div>
-          <Preview node={node} lang={lang} />
+          </div>}
+          {!facilities && <Preview node={node} lang={lang} />}
         </div>
       )}
 
@@ -618,7 +637,9 @@ function ConditionPanel({ node, doc, set }: { node: WfNode; doc: WorkflowDoc; se
               onChange={(e) => setBranch(i, { when: { ...b.when, var: e.target.value } })}>
               <option value="">choose an answer…</option>
               {vars.map((v) => <option key={v} value={v}>{v}</option>)}
+              <option value="sys.verified">sys.verified (yes = in your customer list)</option>
               <option value="sys.language">sys.language</option>
+              <option value="sys.language_chosen">sys.language_chosen (yes = already picked one)</option>
               <option value="sys.customer_name">sys.customer_name</option>
               <option value="sys.time">sys.time (now, like 14:30)</option>
               <option value="sys.hour">sys.hour (0-23)</option>
@@ -686,7 +707,7 @@ function SetVarPanel({ node, set }: { node: WfNode; set: Set }) {
 }
 
 function placeholderHint(doc: WorkflowDoc): string {
-  const vars = [...variablesIn(doc), "sys.customer_name"];
+  const vars = [...variablesIn(doc), "sys.customer_name", "sys.support"];
   return `You can use ${vars.map((v) => `{${v}}`).join(", ")}. *bold*, _italic_ and ~strike~ work as on WhatsApp.`;
 }
 

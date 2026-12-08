@@ -1,0 +1,227 @@
+{
+ "schema": 1,
+ "title": "Invoice or statement (facility)",
+ "description": "Customers ask for a copy of an invoice or their account statement; the Accounts team sends it.",
+ "start": "what",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Invoice / statement",
+     "hi": "इनवॉइस / स्टेटमेंट",
+     "gu": "ઇનવોઇસ / સ્ટેટમેન્ટ"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "A copy of an invoice or your account statement",
+     "hi": "इनवॉइस की कॉपी या आपका अकाउंट स्टेटमेंट",
+     "gu": "ઇનવોઇસની નકલ અથવા તમારું એકાઉન્ટ સ્ટેટમેન્ટ"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "what",
+   "type": "question",
+   "title": "Invoice or statement?",
+   "x": 40,
+   "y": 40,
+   "store": "request",
+   "text": {
+    "en": "What do you need?",
+    "hi": "आपको क्या चाहिए?",
+    "gu": "તમારે શું જોઈએ છે?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "invoice",
+      "label": {
+       "en": "Invoice copy",
+       "hi": "इनवॉइस कॉपी",
+       "gu": "ઇનવોઇસ નકલ"
+      }
+     },
+     {
+      "value": "statement",
+      "label": {
+       "en": "Account statement",
+       "hi": "अकाउंट स्टेटमेंट",
+       "gu": "એકાઉન્ટ સ્ટેટમેન્ટ"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "q_so",
+   "type": "question",
+   "title": "Which order",
+   "x": 380,
+   "y": 40,
+   "store": "so",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Please type the SO number of the order.",
+    "hi": "कृपया ऑर्डर का SO नंबर लिखें।",
+    "gu": "કૃપા કરીને ઓર્ડરનો SO નંબર લખો."
+   }
+  },
+  {
+   "id": "q_period",
+   "type": "question",
+   "title": "Which period",
+   "x": 380,
+   "y": 260,
+   "store": "period",
+   "text": {
+    "en": "For which period?",
+    "hi": "किस अवधि का?",
+    "gu": "કયા સમયગાળાનું?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "month",
+      "label": {
+       "en": "This month",
+       "hi": "इस महीने",
+       "gu": "આ મહિને"
+      }
+     },
+     {
+      "value": "quarter",
+      "label": {
+       "en": "Last 3 months",
+       "hi": "पिछले 3 महीने",
+       "gu": "છેલ્લા 3 મહિના"
+      }
+     },
+     {
+      "value": "year",
+      "label": {
+       "en": "This financial year",
+       "hi": "यह वित्त वर्ष",
+       "gu": "આ નાણાકીય વર્ષ"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: invoice request",
+   "x": 720,
+   "y": 40,
+   "tags": [
+    "invoice request"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "Noted",
+   "x": 1060,
+   "y": 40,
+   "text": {
+    "en": "Thank you. Our accounts team will send it here on WhatsApp.",
+    "hi": "धन्यवाद। हमारी अकाउंट्स टीम इसे यहीं WhatsApp पर भेज देगी।",
+    "gu": "આભાર. અમારી એકાઉન્ટ્સ ટીમ તેને અહીં WhatsApp પર મોકલશે."
+   }
+  },
+  {
+   "id": "to_accounts",
+   "type": "assign",
+   "title": "Give it to Accounts (set your WATI team)",
+   "x": 1400,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Accounts"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_accounts_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1740,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_accounts",
+   "port": "on_error",
+   "to": "to_accounts_busy"
+  },
+  {
+   "id": "e2",
+   "from": "what",
+   "port": "opt:invoice",
+   "to": "q_so"
+  },
+  {
+   "id": "e3",
+   "from": "what",
+   "port": "opt:statement",
+   "to": "q_period"
+  },
+  {
+   "id": "e4",
+   "from": "q_so",
+   "port": "next",
+   "to": "tag"
+  },
+  {
+   "id": "e5",
+   "from": "q_period",
+   "port": "opt:month",
+   "to": "tag"
+  },
+  {
+   "id": "e6",
+   "from": "q_period",
+   "port": "opt:quarter",
+   "to": "tag"
+  },
+  {
+   "id": "e7",
+   "from": "q_period",
+   "port": "opt:year",
+   "to": "tag"
+  },
+  {
+   "id": "e8",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e9",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_accounts"
+  }
+ ]
+}

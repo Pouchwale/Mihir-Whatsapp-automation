@@ -438,6 +438,8 @@ async def simulate(key: str, body: SimulateIn):
             return await data_lookup.find(db, phone, str(rule.get("source") or ""), value)
 
         async def rows(spec: dict, state) -> list[dict] | None:
+            if spec.get("source") == schema.FACILITIES_SOURCE:  # every published facility, as a test number sees it
+                return await runtime.facility_entries(phone, state, db, preview=True)
             return await data_lookup.find_rows(db, phone, spec)
 
         if body.state:

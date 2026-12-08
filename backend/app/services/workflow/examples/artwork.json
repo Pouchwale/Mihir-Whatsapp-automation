@@ -1,0 +1,158 @@
+{
+ "schema": 1,
+ "title": "Send artwork or a new design (facility)",
+ "description": "The customer sends the file and a note; the Design team takes the chat.",
+ "start": "q_file",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Send artwork / design",
+     "hi": "डिज़ाइन भेजें",
+     "gu": "ડિઝાઇન મોકલો"
+    },
+    "group": "products",
+    "audience": "both",
+    "description": {
+     "en": "Share your artwork file for a new or changed design",
+     "hi": "नए या बदले डिज़ाइन के लिए अपनी फ़ाइल भेजें",
+     "gu": "નવી કે બદલેલી ડિઝાઇન માટે તમારી ફાઇલ મોકલો"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "q_file",
+   "type": "question",
+   "title": "The file",
+   "x": 40,
+   "y": 40,
+   "store": "artwork",
+   "input": {
+    "kind": "text"
+   },
+   "validate": {
+    "type": "file"
+   },
+   "max_retries": 2,
+   "text": {
+    "en": "Please send your artwork file (PDF, AI, CDR, JPG or PNG).",
+    "hi": "कृपया अपनी आर्टवर्क फ़ाइल भेजें (PDF, AI, CDR, JPG या PNG)।",
+    "gu": "કૃપા કરીને તમારી આર્ટવર્ક ફાઇલ મોકલો (PDF, AI, CDR, JPG અથવા PNG)."
+   },
+   "invalid_text": {
+    "en": "That did not come through as a file. Please attach the file with 📎.",
+    "hi": "यह फ़ाइल के रूप में नहीं आया। कृपया 📎 से फ़ाइल जोड़ें।",
+    "gu": "આ ફાઇલ તરીકે આવ્યું નથી. કૃપા કરીને 📎 થી ફાઇલ જોડો."
+   }
+  },
+  {
+   "id": "q_note",
+   "type": "question",
+   "title": "A note",
+   "x": 380,
+   "y": 40,
+   "store": "artwork_note",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Anything we should know? (product, size, quantity, what to change)",
+    "hi": "कुछ और बताना है? (प्रोडक्ट, साइज़, मात्रा, क्या बदलना है)",
+    "gu": "બીજું કંઈ જણાવવું છે? (પ્રોડક્ટ, સાઇઝ, જથ્થો, શું બદલવું છે)"
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: artwork",
+   "x": 720,
+   "y": 40,
+   "tags": [
+    "artwork"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "Received",
+   "x": 1060,
+   "y": 40,
+   "text": {
+    "en": "Thank you! Our design team has your file and will reply here.",
+    "hi": "धन्यवाद! हमारी डिज़ाइन टीम को आपकी फ़ाइल मिल गई है, वे यहीं जवाब देंगे।",
+    "gu": "આભાર! અમારી ડિઝાઇન ટીમને તમારી ફાઇલ મળી ગઈ છે, તેઓ અહીં જવાબ આપશે."
+   }
+  },
+  {
+   "id": "to_design",
+   "type": "assign",
+   "title": "Give it to Design (set your WATI team)",
+   "x": 1400,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Design"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_design_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1740,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_design",
+   "port": "on_error",
+   "to": "to_design_busy"
+  },
+  {
+   "id": "e2",
+   "from": "q_file",
+   "port": "next",
+   "to": "q_note"
+  },
+  {
+   "id": "e3",
+   "from": "q_file",
+   "port": "retry_exhausted",
+   "to": "q_note"
+  },
+  {
+   "id": "e4",
+   "from": "q_note",
+   "port": "next",
+   "to": "tag"
+  },
+  {
+   "id": "e5",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e6",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_design"
+  }
+ ]
+}

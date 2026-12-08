@@ -1,0 +1,242 @@
+{
+ "schema": 1,
+ "title": "Request a callback (facility)",
+ "description": "The customer picks a time slot and the number to call; Support gets the chat with both.",
+ "start": "q_slot",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Request a callback",
+     "hi": "कॉल बैक करवाएं",
+     "gu": "કૉલ બૅક કરાવો"
+    },
+    "group": "help",
+    "audience": "both",
+    "description": {
+     "en": "We call you at a time that suits you",
+     "hi": "हम आपके सुविधाजनक समय पर कॉल करेंगे",
+     "gu": "અમે તમારા અનુકૂળ સમયે કૉલ કરીશું"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "q_slot",
+   "type": "question",
+   "title": "When to call",
+   "x": 40,
+   "y": 40,
+   "store": "slot",
+   "text": {
+    "en": "When should we call you? (Monday to Saturday, 10 am to 7 pm)",
+    "hi": "हम आपको कब कॉल करें? (सोमवार से शनिवार, सुबह 10 से शाम 7 बजे तक)",
+    "gu": "અમે તમને ક્યારે કૉલ કરીએ? (સોમવારથી શનિવાર, સવારે 10 થી સાંજે 7 વાગ્યા સુધી)"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "morning",
+      "label": {
+       "en": "10 am - 1 pm",
+       "hi": "सुबह 10 - 1",
+       "gu": "સવારે 10 - 1"
+      }
+     },
+     {
+      "value": "afternoon",
+      "label": {
+       "en": "1 pm - 4 pm",
+       "hi": "दोपहर 1 - 4",
+       "gu": "બપોરે 1 - 4"
+      }
+     },
+     {
+      "value": "evening",
+      "label": {
+       "en": "4 pm - 7 pm",
+       "hi": "शाम 4 - 7",
+       "gu": "સાંજે 4 - 7"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "q_same",
+   "type": "question",
+   "title": "Which number",
+   "x": 380,
+   "y": 40,
+   "store": "call_on",
+   "text": {
+    "en": "Shall we call you on this WhatsApp number?",
+    "hi": "क्या हम आपको इसी WhatsApp नंबर पर कॉल करें?",
+    "gu": "શું અમે તમને આ જ WhatsApp નંબર પર કૉલ કરીએ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "this",
+      "label": {
+       "en": "Yes, this number",
+       "hi": "हाँ, यही नंबर",
+       "gu": "હા, આ જ નંબર"
+      }
+     },
+     {
+      "value": "other",
+      "label": {
+       "en": "Another number",
+       "hi": "दूसरा नंबर",
+       "gu": "બીજો નંબર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "q_number",
+   "type": "question",
+   "title": "The other number",
+   "x": 380,
+   "y": 260,
+   "store": "call_number",
+   "input": {
+    "kind": "text"
+   },
+   "validate": {
+    "type": "phone"
+   },
+   "max_retries": 2,
+   "text": {
+    "en": "Please type the number to call.",
+    "hi": "कृपया कॉल करने का नंबर लिखें।",
+    "gu": "કૃપા કરીને કૉલ કરવાનો નંબર લખો."
+   },
+   "invalid_text": {
+    "en": "Please type a phone number, for example 98765 43210.",
+    "hi": "कृपया फोन नंबर लिखें, जैसे 98765 43210।",
+    "gu": "કૃપા કરીને ફોન નંબર લખો, જેમ કે 98765 43210."
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: callback",
+   "x": 720,
+   "y": 40,
+   "tags": [
+    "callback"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "Booked",
+   "x": 1060,
+   "y": 40,
+   "text": {
+    "en": "Thank you! Our team will call you between the times you chose.",
+    "hi": "धन्यवाद! हमारी टीम आपके चुने हुए समय में कॉल करेगी।",
+    "gu": "આભાર! અમારી ટીમ તમે પસંદ કરેલા સમયમાં કૉલ કરશે."
+   }
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 1400,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1740,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "q_slot",
+   "port": "opt:morning",
+   "to": "q_same"
+  },
+  {
+   "id": "e3",
+   "from": "q_slot",
+   "port": "opt:afternoon",
+   "to": "q_same"
+  },
+  {
+   "id": "e4",
+   "from": "q_slot",
+   "port": "opt:evening",
+   "to": "q_same"
+  },
+  {
+   "id": "e5",
+   "from": "q_same",
+   "port": "opt:this",
+   "to": "tag"
+  },
+  {
+   "id": "e6",
+   "from": "q_same",
+   "port": "opt:other",
+   "to": "q_number"
+  },
+  {
+   "id": "e7",
+   "from": "q_number",
+   "port": "next",
+   "to": "tag"
+  },
+  {
+   "id": "e8",
+   "from": "q_number",
+   "port": "retry_exhausted",
+   "to": "tag"
+  },
+  {
+   "id": "e9",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e10",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_support"
+  }
+ ]
+}

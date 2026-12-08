@@ -88,6 +88,9 @@ class InboundQueue(Base):
     phone_e164: Mapped[str] = mapped_column(String(15), index=True)
     payload: Mapped[str] = mapped_column(Text)  # raw WATI webhook JSON
     status: Mapped[str] = mapped_column(String(12), default="queued", index=True)  # queued|processing|done|failed
+    # A "newContactMessageReceived" event waits this long: WATI usually reports the same message again
+    # as "message", and then only that one is answered (routers/webhook.py).
+    hold_until: Mapped[datetime | None] = mapped_column(DateTime)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

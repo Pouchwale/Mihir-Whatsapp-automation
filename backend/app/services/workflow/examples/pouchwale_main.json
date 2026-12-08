@@ -1,0 +1,333 @@
+{
+ "schema": 1,
+ "title": "PouchWale main (customers and new numbers)",
+ "description": "The one workflow that answers every message: greeting, language, then a menu of your live facility workflows. Switch a facility on or off and the menu follows.",
+ "start": "lang_known",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": false,
+    "label": {
+     "en": "",
+     "hi": "",
+     "gu": ""
+    }
+   },
+   "unknown_customer": false,
+   "main": true
+  }
+ },
+ "nodes": [
+  {
+   "id": "lang_known",
+   "type": "condition",
+   "title": "Language picked already?",
+   "x": 40,
+   "y": 40,
+   "branches": [
+    {
+     "id": "chosen",
+     "label": "Yes",
+     "when": {
+      "var": "sys.language_chosen",
+      "op": "eq",
+      "value": "yes"
+     }
+    }
+   ]
+  },
+  {
+   "id": "hello",
+   "type": "message",
+   "title": "Hello",
+   "x": 40,
+   "y": 260,
+   "text": {
+    "en": "Hello {sys.customer_name}, welcome to PouchWale! 🙏\nWe make printed pouches, labels and sleeves.",
+    "hi": "नमस्ते {sys.customer_name}, PouchWale में आपका स्वागत है! 🙏\nहम प्रिंटेड पाउच, लेबल और स्लीव बनाते हैं।",
+    "gu": "નમસ્તે {sys.customer_name}, PouchWale માં આપનું સ્વાગત છે! 🙏\nઅમે પ્રિન્ટેડ પાઉચ, લેબલ અને સ્લીવ બનાવીએ છીએ."
+   }
+  },
+  {
+   "id": "lang",
+   "type": "question",
+   "title": "Language",
+   "x": 40,
+   "y": 480,
+   "input": {
+    "kind": "language"
+   },
+   "text": {
+    "en": "Please choose your language.",
+    "hi": "कृपया अपनी भाषा चुनें।",
+    "gu": "કૃપા કરીને તમારી ભાષા પસંદ કરો."
+   }
+  },
+  {
+   "id": "who",
+   "type": "condition",
+   "title": "Customer or new number?",
+   "x": 380,
+   "y": 40,
+   "branches": [
+    {
+     "id": "customer",
+     "label": "In the customer list",
+     "when": {
+      "var": "sys.verified",
+      "op": "eq",
+      "value": "yes"
+     }
+    },
+    {
+     "id": "back",
+     "label": "Left details before",
+     "when": {
+      "var": "sys.signed_up",
+      "op": "eq",
+      "value": "yes"
+     }
+    }
+   ]
+  },
+  {
+   "id": "new_intro",
+   "type": "message",
+   "title": "New number",
+   "x": 380,
+   "y": 480,
+   "text": {
+    "en": "This number is not on our customer list yet. If you already buy from us, please message from your registered number to see your orders.",
+    "hi": "यह नंबर अभी हमारी ग्राहक सूची में नहीं है। अगर आप पहले से हमसे खरीदते हैं, तो अपने ऑर्डर देखने के लिए रजिस्टर्ड नंबर से संदेश भेजें।",
+    "gu": "આ નંબર હજી અમારી ગ્રાહક યાદીમાં નથી. જો તમે પહેલેથી અમારી પાસેથી ખરીદો છો, તો તમારા ઓર્ડર જોવા માટે રજિસ્ટર્ડ નંબરથી સંદેશ મોકલો."
+   }
+  },
+  {
+   "id": "back_intro",
+   "type": "message",
+   "title": "Welcome back",
+   "x": 380,
+   "y": 260,
+   "text": {
+    "en": "Welcome back! We have your details and our team will contact you.",
+    "hi": "फिर से स्वागत है! हमारे पास आपकी जानकारी है, हमारी टीम आपसे संपर्क करेगी।",
+    "gu": "ફરી સ્વાગત છે! અમારી પાસે તમારી માહિતી છે, અમારી ટીમ તમારો સંપર્ક કરશે."
+   }
+  },
+  {
+   "id": "menu",
+   "type": "question",
+   "title": "Main menu (your live facilities)",
+   "x": 720,
+   "y": 40,
+   "store": "want",
+   "text": {
+    "en": "How can we help you today?",
+    "hi": "आज हम आपकी क्या मदद कर सकते हैं?",
+    "gu": "આજે અમે તમારી શું મદદ કરી શકીએ?"
+   },
+   "input": {
+    "kind": "facilities",
+    "button_text": {
+     "en": "Menu",
+     "hi": "मेनू",
+     "gu": "મેનૂ"
+    },
+    "options": [
+     {
+      "value": "language",
+      "label": {
+       "en": "Change language",
+       "hi": "भाषा बदलें",
+       "gu": "ભાષા બદલો"
+      },
+      "description": {
+       "en": "English, हिंदी, ગુજરાતી",
+       "hi": "English, हिंदी, ગુજરાતી",
+       "gu": "English, हिंदी, ગુજરાતી"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "connect",
+   "type": "message",
+   "title": "Nothing switched on - connect",
+   "x": 1060,
+   "y": 260,
+   "text": {
+    "en": "Please write your question here - a person from our team will reply.",
+    "hi": "कृपया अपना सवाल यहाँ लिखें - हमारी टीम का एक व्यक्ति जवाब देगा।",
+    "gu": "કૃપા કરીને તમારો પ્રશ્ન અહીં લખો - અમારી ટીમની એક વ્યક્તિ જવાબ આપશે."
+   }
+  },
+  {
+   "id": "who_team",
+   "type": "condition",
+   "title": "Customer or new number?",
+   "x": 1400,
+   "y": 260,
+   "branches": [
+    {
+     "id": "customer",
+     "label": "In the customer list",
+     "when": {
+      "var": "sys.verified",
+      "op": "eq",
+      "value": "yes"
+     }
+    }
+   ]
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 1740,
+   "y": 160,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_sales",
+   "type": "assign",
+   "title": "Give it to Sales (set your WATI team)",
+   "x": 1740,
+   "y": 380,
+   "to": "team",
+   "teams": [
+    "Sales"
+   ],
+   "email": ""
+  },
+  {
+   "id": "busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 2080,
+   "y": 260,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "lang_known",
+   "port": "branch:chosen",
+   "to": "who"
+  },
+  {
+   "id": "e2",
+   "from": "lang_known",
+   "port": "else",
+   "to": "hello"
+  },
+  {
+   "id": "e3",
+   "from": "hello",
+   "port": "next",
+   "to": "lang"
+  },
+  {
+   "id": "e4",
+   "from": "lang",
+   "port": "opt:en",
+   "to": "who"
+  },
+  {
+   "id": "e5",
+   "from": "lang",
+   "port": "opt:hi",
+   "to": "who"
+  },
+  {
+   "id": "e6",
+   "from": "lang",
+   "port": "opt:gu",
+   "to": "who"
+  },
+  {
+   "id": "e7",
+   "from": "who",
+   "port": "branch:customer",
+   "to": "menu"
+  },
+  {
+   "id": "e8",
+   "from": "who",
+   "port": "branch:back",
+   "to": "back_intro"
+  },
+  {
+   "id": "e9",
+   "from": "who",
+   "port": "else",
+   "to": "new_intro"
+  },
+  {
+   "id": "e10",
+   "from": "new_intro",
+   "port": "next",
+   "to": "menu"
+  },
+  {
+   "id": "e11",
+   "from": "back_intro",
+   "port": "next",
+   "to": "menu"
+  },
+  {
+   "id": "e12",
+   "from": "menu",
+   "port": "opt:language",
+   "to": "lang"
+  },
+  {
+   "id": "e13",
+   "from": "menu",
+   "port": "empty",
+   "to": "connect"
+  },
+  {
+   "id": "e14",
+   "from": "connect",
+   "port": "next",
+   "to": "who_team"
+  },
+  {
+   "id": "e15",
+   "from": "who_team",
+   "port": "branch:customer",
+   "to": "to_support"
+  },
+  {
+   "id": "e16",
+   "from": "who_team",
+   "port": "else",
+   "to": "to_sales"
+  },
+  {
+   "id": "e17",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "busy"
+  },
+  {
+   "id": "e18",
+   "from": "to_sales",
+   "port": "on_error",
+   "to": "busy"
+  }
+ ]
+}

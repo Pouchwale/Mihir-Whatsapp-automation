@@ -257,6 +257,7 @@ function RoutingCard({ r }: { r: RoutingOverview }) {
   const inside = r.workflows.reduce((n, w) => n + w.active, 0);
   const starters = r.workflows.filter((w) => w.keywords.length || w.menu_label);
   const greeter = r.new_numbers ? byKey.get(r.new_numbers) : undefined;
+  const main = r.workflows.find((w) => w.main);
   const handoffs = r.workflows.flatMap((w) => w.jumps_to.map((to) => ({ from: w, to })));
 
   return (
@@ -275,7 +276,8 @@ function RoutingCard({ r }: { r: RoutingOverview }) {
       <ol className="space-y-3">
         <Step n={1} title="Already inside a workflow?">
           It carries on there{inside ? <> — <b>{inside}</b> {inside === 1 ? "customer is" : "customers are"} right now</> : null}.
-          Sending “menu” or an order number lets a customer out.
+          {" "}{main ? <>Sending “menu”, “bye” or an order number starts the main workflow again.</>
+            : <>Sending “menu” or an order number lets a customer out.</>}
           {handoffs.length > 0 && (
             <div className="text-xs text-slate-500 mt-1">
               Hand-offs: {handoffs.map(({ from, to }, n) => (
@@ -301,11 +303,44 @@ function RoutingCard({ r }: { r: RoutingOverview }) {
         <Step n={3} title="A number that is not in your customer list?">
           {greeter ? (
             <>Greeted by <Link className="text-brand-700 hover:underline" to={`/workflows/${greeter.key}`}>{greeter.title}</Link>, once per conversation.</>
+          ) : main ? (
+            <span className="text-slate-500">
+              {main.for_everyone ? "Goes to the main workflow, like everyone else."
+                : "Your test numbers go to the main workflow; any other new number gets the order-status bot's “not registered” reply."}
+            </span>
           ) : (
             <span className="text-slate-500">Gets the order-status bot's “not registered” reply.</span>
           )}
         </Step>
         <Step n={4} title="Everything else">
+          {main && (
+            <div className="mb-1">
+              The main workflow <Link className="text-brand-700 hover:underline" to={`/workflows/${main.key}`}>{main.title}</Link>
+              {main.for_everyone ? <> — for everyone. The order-status bot below only steps in if a workflow fails.</>
+                : <> — for your test numbers only. Everyone else gets the order-status bot below.</>}
+            </div>
+          )}
+          {main && r.facility_menu && (
+            <div className="mb-2 grid gap-2 sm:grid-cols-2">
+              {(["customers", "new"] as const).map((who) => (
+                <div key={who} className="rounded-lg border border-slate-200 p-2">
+                  <div className="text-[11px] font-medium text-slate-600 mb-1">
+                    Its menu for {who === "customers" ? "customers" : "new numbers"} (facilities switched on)
+                  </div>
+                  {r.facility_menu![who].length ? (
+                    <ul className="text-xs space-y-0.5">
+                      {r.facility_menu![who].map((row) => (
+                        <li key={row.title}>
+                          {row.title}
+                          {row.items.length > 0 && <span className="text-slate-500"> → {row.items.join(", ")}, Back</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <div className="text-[11px] text-slate-400">No facility switched on yet</div>}
+                </div>
+              ))}
+            </div>
+          )}
           The <b>order-status bot</b>. Its main menu shows:
           <div className="flex flex-wrap gap-1.5 mt-1">
             {(r.main_menu.en ?? []).map((t) => (

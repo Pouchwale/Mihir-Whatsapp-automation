@@ -1,0 +1,122 @@
+{
+ "schema": 1,
+ "title": "Product catalogue (facility)",
+ "description": "Sends your catalogue PDF. Add the file's public https address in the first step before publishing.",
+ "start": "send",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Product catalogue",
+     "hi": "प्रोडक्ट कैटलॉग",
+     "gu": "પ્રોડક્ટ કેટલોગ"
+    },
+    "group": "products",
+    "audience": "both",
+    "description": {
+     "en": "Our pouches, labels and sleeves (PDF)",
+     "hi": "हमारे पाउच, लेबल और स्लीव (PDF)",
+     "gu": "અમારા પાઉચ, લેબલ અને સ્લીવ (PDF)"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "send",
+   "type": "message",
+   "title": "The catalogue (add your PDF)",
+   "x": 40,
+   "y": 40,
+   "media": {
+    "type": "document",
+    "url": ""
+   },
+   "text": {
+    "en": "Here is our product catalogue. 📘",
+    "hi": "यह रहा हमारा प्रोडक्ट कैटलॉग। 📘",
+    "gu": "આ રહ્યો અમારો પ્રોડક્ટ કેટલોગ. 📘"
+   }
+  },
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 380,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "Anything else?",
+    "hi": "और कुछ?",
+    "gu": "બીજું કંઈ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 720,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 720,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e2",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  },
+  {
+   "id": "e3",
+   "from": "send",
+   "port": "next",
+   "to": "again"
+  }
+ ]
+}

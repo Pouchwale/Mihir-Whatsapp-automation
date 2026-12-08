@@ -393,7 +393,8 @@ async def test_publish_time_checks_across_workflows():
 
     assert "reads like an order" in (await found(sample_kit(triggers={"keywords": ["SO 45231"]})))["fail"]
     assert "order-status bot" in (await found(sample_kit(triggers={"keywords": ["hi"]})))["warn"]
-    assert "already a button" in (await found(sample_kit(triggers={"menu": {"enabled": True, "label": {"en": "Order status"}}})))["fail"]
+    # the facility menu has its own "Order status" row; next to the bot's button it is only a warning
+    assert "also a button of the order-status bot" in (await found(sample_kit(triggers={"menu": {"enabled": True, "label": {"en": "Order status"}}})))["warn"]
     long_label = {"menu": {"enabled": True, "label": {"en": "A label far too long for WhatsApp"}}}
     assert "characters" in (await found(sample_kit(triggers=long_label)))["fail"]
     assert "Nothing starts this workflow" in (await found(sample_kit()))["warn"]
@@ -424,7 +425,7 @@ async def test_the_dashboard_can_see_and_steer_live_workflows():
         r = await c.post(f"/admin/api/workflows/{key}/live", json={"live": False}, headers=H)
         assert r.json()["live"] is False
         listed = (await c.get("/admin/api/workflows", headers=H)).json()
-        assert listed[0]["live"] is False and 'Main-menu button "Sample kit"' in listed[0]["starts"]
+        assert listed[0]["live"] is False and 'Main-menu row "Sample kit"' in listed[0]["starts"]
 
 
 # ---------------- the WATI calls themselves ----------------

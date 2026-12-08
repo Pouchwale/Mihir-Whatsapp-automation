@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { Plus, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import {
-  IDLE_MINUTES_DEFAULT, LANGS, LANG_NAME, LIMITS, triggersOf,
-  type KeywordTrigger, type RoutingOverview, type Triggers, type WorkflowDoc, type WorkflowSettings,
+  FACILITY_GROUPS, IDLE_MINUTES_DEFAULT, LANGS, LANG_NAME, LIMITS, triggersOf,
+  type FacilityAudience, type FacilityGroup, type KeywordTrigger, type MenuTrigger, type RoutingOverview, type Triggers,
+  type WorkflowDoc, type WorkflowSettings,
 } from "./types";
 
 interface Props {
@@ -31,8 +32,24 @@ export default function StartPanel({ doc, wfKey, live, readOnly, onChange, onClo
   const setKeyword = (i: number, patch: Partial<KeywordTrigger>) =>
     setTriggers({ keywords: t.keywords.map((k, n) => (n === i ? { ...k, ...patch } : k)) });
 
+  const setMenu = (patch: Partial<MenuTrigger>) => setTriggers({ menu: { ...t.menu, ...patch } });
   const reachedFrom = (routing?.workflows ?? []).filter((w) => w.key !== wfKey && w.jumps_to.includes(wfKey));
-  const menuRows = [...(routing?.main_menu.en ?? []).filter((r) => r !== t.menu.label.en), ...(t.menu.enabled && t.menu.label.en ? [t.menu.label.en] : [])];
+  // The menu as customers see it now, with this workflow's row put where its settings say.
+  const menuFor = (who: "customers" | "new") => {
+    const others = (routing?.workflows ?? []).filter((w) => w.key !== wfKey && w.for_everyone && !w.main && w.menu_label
+      && (w.menu_audience === who || w.menu_audience === "both"));
+    const mine = t.menu.enabled && t.menu.label.en?.trim() && (t.menu.audience === who || t.menu.audience === "both")
+      ? [{ label: t.menu.label.en.trim(), group: t.menu.group, me: true }] : [];
+    const all = [...others.map((w) => ({ label: w.menu_label, group: w.menu_group, me: false })), ...mine];
+    const rows: { title: string; items: { label: string; me: boolean }[]; me: boolean }[] =
+      all.filter((e) => !e.group).map((e) => ({ title: e.label, items: [], me: e.me }));
+    for (const [g, name] of Object.entries(FACILITY_GROUPS)) {
+      const inside = all.filter((e) => e.group === g);
+      if (inside.length === 1) rows.push({ title: inside[0].label, items: [], me: inside[0].me });
+      else if (inside.length) rows.push({ title: name, items: inside, me: inside.some((e) => e.me) });
+    }
+    return rows;
+  };
 
   return (
     <div className="p-4 space-y-5 text-sm">
@@ -40,8 +57,10 @@ export default function StartPanel({ doc, wfKey, live, readOnly, onChange, onClo
         <div className="flex-1">
           <div className="font-semibold text-slate-900">How customers reach this workflow</div>
           <div className="text-xs text-slate-500 mt-0.5">
-            Changes here go live when you publish. The order-status bot keeps answering every message nothing
-            here claims.
+            Changes here go live when you publish.{" "}
+            {t.main
+              ? "As the main workflow it answers every message; the order-status bot only steps in if a workflow fails."
+              : "The order-status bot keeps answering every message nothing here claims."}
           </div>
         </div>
         <button className="btn-ghost !h-8 !w-8 !px-0" onClick={onClose} aria-label="Close Start settings"><X className="w-4 h-4" /></button>
@@ -79,37 +98,114 @@ export default function StartPanel({ doc, wfKey, live, readOnly, onChange, onClo
         </section>
 
         {/* ---- main menu ---- */}
+        {!t.main && (
         <section className="space-y-2">
           <label className="flex items-center gap-2 font-medium text-slate-800">
-            <input type="checkbox" checked={t.menu.enabled}
-              onChange={(e) => setTriggers({ menu: { ...t.menu, enabled: e.target.checked } })} />
-            A row in the order-status bot's main menu
+            <input type="checkbox" checked={t.menu.enabled} onChange={(e) => setMenu({ enabled: e.target.checked })} />
+            Show in the main menu
           </label>
+          <div className="text-[11px] text-slate-500 pl-6">
+            A row in the main workflow's menu (and the order-status bot's). It shows only while this workflow is
+            switched on - switch it off and the row disappears.
+          </div>
           {t.menu.enabled && (
-            <div className="space-y-1.5 pl-6">
+            <div className="space-y-2 pl-6">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="text-[11px] text-slate-500">Under</span>
+                  <select className="input w-full text-xs" value={t.menu.group} aria-label="Menu group"
+                    onChange={(e) => setMenu({ group: e.target.value as FacilityGroup })}>
+                    <option value="">Its own row at the top</option>
+                    {Object.entries(FACILITY_GROUPS).map(([g, name]) => <option key={g} value={g}>{name}</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-500">Who sees it</span>
+                  <select className="input w-full text-xs" value={t.menu.audience} aria-label="Who sees the menu row"
+                    onChange={(e) => setMenu({ audience: e.target.value as FacilityAudience })}>
+                    <option value="customers">Customers only</option>
+                    <option value="new">New numbers only</option>
+                    <option value="both">Everyone</option>
+                  </select>
+                </label>
+              </div>
               {LANGS.map((lg) => {
                 const v = t.menu.label[lg] ?? "";
+                const d = t.menu.description[lg] ?? "";
                 return (
-                  <label key={lg} className="block">
-                    <span className="flex justify-between text-[11px] text-slate-500">
-                      <span>{LANG_NAME[lg]}{lg === "en" ? " (required)" : " (blank shows the English)"}</span>
-                      <span className={v.length > LIMITS.rowTitle ? "text-rose-600 font-medium" : ""}>{v.length}/{LIMITS.rowTitle}</span>
-                    </span>
-                    <input className="input w-full" value={v} placeholder={lg === "en" ? "e.g. Sample kit" : ""}
-                      onChange={(e) => setTriggers({ menu: { ...t.menu, label: { ...t.menu.label, [lg]: e.target.value } } })} />
-                  </label>
+                  <div key={lg} className="space-y-1">
+                    <label className="block">
+                      <span className="flex justify-between text-[11px] text-slate-500">
+                        <span>Row title, {LANG_NAME[lg]}{lg === "en" ? " (required)" : " (blank shows the English)"}</span>
+                        <span className={v.length > LIMITS.rowTitle ? "text-rose-600 font-medium" : ""}>{v.length}/{LIMITS.rowTitle}</span>
+                      </span>
+                      <input className="input w-full" value={v} placeholder={lg === "en" ? "e.g. Sample kit" : ""}
+                        onChange={(e) => setMenu({ label: { ...t.menu.label, [lg]: e.target.value } })} />
+                    </label>
+                    <label className="block">
+                      <span className="flex justify-between text-[11px] text-slate-500">
+                        <span>Line under it (optional)</span>
+                        <span className={d.length > LIMITS.rowDesc ? "text-rose-600 font-medium" : ""}>{d.length}/{LIMITS.rowDesc}</span>
+                      </span>
+                      <input className="input w-full text-xs" value={d}
+                        onChange={(e) => setMenu({ description: { ...t.menu.description, [lg]: e.target.value } })} />
+                    </label>
+                  </div>
                 );
               })}
-              {menuRows.length > 0 && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                  <div className="text-[11px] text-slate-500 mb-1">The main menu will show (as a list, once it has more than 3 rows):</div>
-                  <div className="flex flex-wrap gap-1">
-                    {menuRows.map((r) => (
-                      <span key={r} className={`rounded-md border px-2 py-0.5 text-xs ${r === t.menu.label.en ? "border-brand-300 bg-brand-50 text-brand-800" : "border-slate-200 bg-white"}`}>{r}</span>
-                    ))}
+              {routing && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-2">
+                  <div className="text-[11px] text-slate-500">The main menu once this is switched on:</div>
+                  {(["customers", "new"] as const).map((who) => {
+                    const rows = menuFor(who);
+                    return (
+                      <div key={who}>
+                        <div className="text-[11px] font-medium text-slate-600">{who === "customers" ? "Customers" : "New numbers"}</div>
+                        {rows.length === 0 ? <div className="text-[11px] text-slate-400">Nothing yet</div> : (
+                          <ul className="text-xs space-y-0.5">
+                            {rows.map((r) => (
+                              <li key={r.title}>
+                                <span className={r.me && !r.items.length ? "font-semibold text-brand-800" : ""}>{r.title}</span>
+                                {r.items.length > 0 && (
+                                  <span className="text-slate-500"> → {r.items.map((i, n) => (
+                                    <span key={i.label} className={i.me ? "font-semibold text-brand-800" : ""}>{n ? ", " : ""}{i.label}</span>
+                                  ))}, Back</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div className="text-[11px] text-slate-500">
+                    A group with one facility opens it straight away; a group with several opens a short menu with a
+                    Back row. Order follows the Workflows list.
                   </div>
                 </div>
               )}
+            </div>
+          )}
+        </section>
+        )}
+
+        {/* ---- the main workflow ---- */}
+        <section className="space-y-1">
+          <label className="flex items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" checked={t.main}
+              onChange={(e) => setTriggers({ main: e.target.checked })} />
+            Every other message — make this the main workflow
+          </label>
+          <div className="text-[11px] text-slate-500 pl-6">
+            Answers every message no keyword claims, from your customers and from new numbers, so the order-status
+            bot stays quiet. Typing “menu”, “bye” or an order number in the middle starts it again. The bot only
+            steps in if a workflow fails. Use <span className="font-mono">{"{sys.verified}"}</span> in a Condition
+            step to give customers and new numbers different paths, and a Question answered by <b>The main menu:
+            your live facilities</b> to offer every workflow that has <b>Show in the main menu</b> on.
+          </div>
+          {t.main && (routing?.workflows ?? []).some((w) => w.key !== wfKey && w.main) && (
+            <div className="text-[11px] text-amber-700 pl-6">
+              Another live workflow is already the main one. Only the one higher in the Workflows list answers.
             </div>
           )}
         </section>
