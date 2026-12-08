@@ -20,6 +20,20 @@ class OrdersApiError(Exception):
 PLACEHOLDER = re.compile(r"=(REPORT_ID|YOUR_[A-Z_]+|<[^>]*>|\{[^}]*\})(&|$)")
 
 
+MAX_PAGES = 200  # 200 pages of 500 rows; the site allows 120 calls a minute
+
+
+def _paged(body: bytes) -> tuple[dict, list] | None:
+    """The JSON page and its rows, when the answer is a paged {"rows": [...], "nextOffset": ...}."""
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(doc, dict) and "nextOffset" in doc and isinstance(doc.get("rows"), list):
+        return doc, list(doc["rows"])
+    return None
+
+
 def clean_key(key: str | None, name: str | None = "") -> str:
     """The key as pasted can carry extras copied from an example: spaces or a line break, quotes, or a
     leading "Bearer " / "X-API-Key:". The server wants only the key itself."""
@@ -69,7 +83,7 @@ class HttpSource:
                 " same site as this URL (a key made in a test/preview copy does not work on the published one).")
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8), retry=retry_if_exception_type(OrdersApiError), reraise=True)
-    async def _download(self) -> tuple[bytes, str | None]:
+    async def _download(self, offset: int | None = None) -> tuple[bytes, str | None]:
         s = self.settings
         if not s.orders_api_url:
             raise RuntimeError("ORDERS_API_URL is empty")
@@ -92,6 +106,8 @@ class HttpSource:
         url = httpx.URL(link)
         if params:
             url = url.copy_merge_params(params)
+        if offset is not None:
+            url = url.copy_set_param("offset", str(offset))
         try:
             async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
                 r = await client.request(s.orders_api_method, url, headers=headers, **body_arg)
@@ -108,8 +124,38 @@ class HttpSource:
             raise RuntimeError(share_links.page_instead_of_file(link))
         return r.content, r.headers.get("content-type")
 
-    async def fetch(self) -> FetchResult:
+    async def _download_all(self) -> tuple[bytes, str | None]:
+        """Reads every page when a JSON answer says there is more ({"rows": [...], "nextOffset": 500}).
+        Any other answer is returned exactly as it came."""
         body, ctype = await self._download()
+        page = _paged(body)
+        if page is None:
+            return body, ctype
+        doc, rows = page
+        seen: set[int] = set()
+        while (nxt := doc.get("nextOffset")) is not None and len(seen) < MAX_PAGES:
+            try:
+                nxt = int(nxt)
+            except (TypeError, ValueError):
+                break
+            if nxt in seen:
+                break
+            seen.add(nxt)
+            more, _ = await self._download(offset=nxt)
+            nextpage = _paged(more)
+            if nextpage is None:
+                break
+            doc, extra = nextpage
+            if not extra:
+                break
+            rows.extend(extra)
+        if not seen:
+            return body, ctype
+        whole = {**json.loads(body), "rows": rows, "nextOffset": None, "pages": len(seen) + 1}
+        return json.dumps(whole).encode("utf-8"), "application/json"
+
+    async def fetch(self) -> FetchResult:
+        body, ctype = await self._download_all()
         fmt = self.settings.orders_format
         if fmt == "auto":
             fmt = detect_format(ctype, self.settings.orders_api_url, body)
