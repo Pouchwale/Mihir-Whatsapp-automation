@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -16,6 +17,21 @@ class OrdersApiError(Exception):
     pass
 
 
+PLACEHOLDER = re.compile(r"=(REPORT_ID|YOUR_[A-Z_]+|<[^>]*>|\{[^}]*\})(&|$)")
+
+
+def clean_key(key: str | None, name: str | None = "") -> str:
+    """The key as pasted can carry extras copied from an example: spaces or a line break, quotes, or a
+    leading "Bearer " / "X-API-Key:". The server wants only the key itself."""
+    k = (key or "").strip().strip("\"'").strip()
+    for label in ("bearer ", "authorization:", f"{(name or '').strip().lower()}:", "x-api-key:"):
+        if label != ":" and k.lower().startswith(label):
+            k = k[len(label):].strip().strip("\"'").strip()
+    if k.lower().startswith("bearer "):
+        k = k[7:].strip()
+    return k
+
+
 class HttpSource:
     def __init__(self, settings) -> None:
         self.settings = settings
@@ -23,18 +39,34 @@ class HttpSource:
     def describe(self) -> str:
         return f"http {self.settings.orders_api_method} {self.settings.orders_api_url}"
 
+    def _key(self) -> str:
+        return clean_key(self.settings.orders_api_key, self.settings.orders_api_key_name)
+
     def _auth(self) -> tuple[dict, dict]:
         s = self.settings
         headers: dict[str, str] = {"Accept": "application/json, text/csv, text/html, */*"}
         params: dict[str, str] = {}
-        if s.orders_api_key:
+        key = self._key()
+        if key:
             if s.orders_api_key_in == "bearer":
-                headers["Authorization"] = f"Bearer {s.orders_api_key}"
+                headers["Authorization"] = f"Bearer {key}"
             elif s.orders_api_key_in == "query":
-                params[s.orders_api_key_name or "apikey"] = s.orders_api_key
+                params[s.orders_api_key_name or "apikey"] = key
             else:
-                headers[s.orders_api_key_name or "X-API-Key"] = s.orders_api_key
+                headers[(s.orders_api_key_name or "X-API-Key").strip()] = key
         return headers, params
+
+    def _refused_hint(self, status: int) -> str:
+        """Plain words for a 401/403, without ever showing the key itself."""
+        s = self.settings
+        key = self._key()
+        if not key:
+            return " - no API key is saved, so none was sent."
+        where = {"bearer": "as Authorization: Bearer", "query": f"in the URL as {s.orders_api_key_name or 'apikey'}"}.get(
+            s.orders_api_key_in, f"in the header {(s.orders_api_key_name or 'X-API-Key').strip()}")
+        return (f" - the bot sent a {len(key)}-character key ending {key[-4:]} {where}, and the server refused it."
+                " Check the key is still active, was copied in full when it was created, and was made on the"
+                " same site as this URL (a key made in a test/preview copy does not work on the published one).")
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8), retry=retry_if_exception_type(OrdersApiError), reraise=True)
     async def _download(self) -> tuple[bytes, str | None]:
@@ -68,7 +100,10 @@ class HttpSource:
         if r.status_code >= 500 or r.status_code == 429:
             raise OrdersApiError(f"orders api {r.status_code}")
         if r.status_code >= 400:
-            raise RuntimeError(f"orders api {r.status_code}: {r.text[:300]}")
+            hint = self._refused_hint(r.status_code) if r.status_code in (401, 403) else ""
+            if PLACEHOLDER.search(s.orders_api_url):
+                hint += " The URL still holds a placeholder (like REPORT_ID) - put the real value in."
+            raise RuntimeError(f"orders api {r.status_code}: {r.text[:300]}{hint}")
         if share_links.is_share_link(link) and share_links.looks_like_a_web_page(r.content, r.headers.get("content-type")):
             raise RuntimeError(share_links.page_instead_of_file(link))
         return r.content, r.headers.get("content-type")
