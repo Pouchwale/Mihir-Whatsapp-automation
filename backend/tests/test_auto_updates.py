@@ -206,3 +206,122 @@ async def test_settings_are_checked_before_they_are_saved(auto):
     assert d["config"]["params"] == PARAMS  # nothing was stored
     assert {w["key"] for w in d["watchable"]} >= {"real_status", "fg_description"}
     assert not {"so_no", "po_no", "fg_item_code"} & {w["key"] for w in d["watchable"]}
+
+
+# ---------------- when to send: manual / once a day ----------------
+async def test_manual_mode_waits_for_a_person(auto, monkeypatch):
+    auto_updates._cfg["mode"] = "manual"
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    [u] = await updates()
+    assert u.status == "held" and "manual" in u.detail and templates_to(SHREE) == []
+    async with client() as c:
+        assert (await c.get("/admin/api/auto-updates", headers=H)).json()["waiting"][0]["id"] == u.id
+        assert (await c.post("/admin/api/auto-updates/send", headers=H, json={"ids": [u.id]})).status_code == 200
+    await finish()
+    assert [p["params"]["4"] for p in templates_to(SHREE)] == ["Packed"]
+
+
+async def test_daily_mode_sends_once_with_the_latest_details(auto, monkeypatch):
+    auto_updates._cfg["mode"] = "daily"
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "Printing"}}, monkeypatch)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)  # 45232 back
+    assert templates_to(SHREE) == [] and {u.status for u in await updates()} == {"queued"}
+    async with client() as c:
+        d = (await c.get("/admin/api/auto-updates", headers=H)).json()
+        assert d["queued"] == 4
+    await auto_updates.send_daily()
+    await finish()
+    rows = await updates()
+    by = [(u.so_no, u.status) for u in rows]
+    # 45231: two changes -> one message with the latest; 45232: changed and changed back -> nothing
+    assert by == [("45231", "replaced"), ("45232", "replaced"), ("45231", "sent"), ("45232", "discarded")], by
+    sent = [u for u in rows if u.status == "sent"][0]
+    assert json.loads(sent.changes) == [{"field": "real_status", "label": json.loads(sent.changes)[0]["label"],
+                                         "old": "In Production", "new": "Ready for Dispatch"}]
+    assert [p["params"]["4"] for p in templates_to(SHREE)] == ["Ready for Dispatch"]
+
+
+async def test_daily_send_does_nothing_when_switched_off(auto, monkeypatch):
+    auto_updates._cfg["mode"] = "daily"
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    auto_updates._cfg["enabled"] = False
+    assert await auto_updates.send_daily() is None
+    assert [u.status for u in await updates()] == ["queued"]
+
+
+async def test_a_missed_daily_send_goes_out_at_startup(auto, monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy import update as sql_update
+    from app.models import utcnow
+    auto_updates._cfg["mode"] = "daily"
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    await auto_updates.catch_up_daily()  # queued after the last daily time: not due yet
+    assert [u.status for u in await updates()] == ["queued"]
+    async with session_scope() as db:
+        await db.execute(sql_update(OrderUpdate).values(created_at=utcnow() - timedelta(days=2)))
+    await auto_updates.catch_up_daily()
+    await finish()
+    assert [u.status for u in await updates()] == ["sent"] and len(templates_to(SHREE)) == 1
+
+
+async def test_daily_time_is_checked_and_india_time_is_used(auto):
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "mode": "daily", "daily_time": "25:00"}, "t")
+    assert "daily_time" in errors
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "mode": "daily", "daily_time": "9:30"}, "t")
+    assert not errors and cfg["daily_time"] == "09:30"
+    from datetime import datetime
+    # 09:30 India time is 04:00 UTC: at 05:00 UTC the last due time is today 04:00
+    assert auto_updates.last_daily_time(datetime(2026, 1, 2, 5, 0)) == datetime(2026, 1, 2, 4, 0)
+    assert auto_updates.last_daily_time(datetime(2026, 1, 2, 3, 0)) == datetime(2026, 1, 1, 4, 0)
+
+
+async def test_send_now_on_the_daily_queue_still_sends_one_message_per_line(auto, monkeypatch):
+    auto_updates._cfg["mode"] = "daily"
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    ids = [u.id for u in await updates()]
+    async with client() as c:
+        r = await c.post("/admin/api/auto-updates/send", headers=H, json={"ids": ids})
+        assert r.status_code == 200, r.text
+    await finish()
+    assert [u.status for u in await updates()] == ["replaced", "sent"]
+    assert [p["params"]["4"] for p in templates_to(SHREE)] == ["Ready for Dispatch"]
+
+
+async def test_a_send_whatsapp_refused_shows_failed_and_may_be_tried_again(auto, monkeypatch):
+    real = wati.send_template_message
+
+    async def refuse(*a, **k):
+        raise RuntimeError("template refused")
+    monkeypatch.setattr(wati, "send_template_message", refuse)
+    change = {("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}
+    await refresh_with(change, monkeypatch)
+    async with client() as c:
+        d = (await c.get("/admin/api/auto-updates", headers=H)).json()
+    assert d["items"][0]["status"] == "failed" and d["items"][0]["sends"][0]["state"] == "failed"
+    monkeypatch.setattr(wati, "send_template_message", real)
+    wati.outbox.clear()
+    await refresh_with({}, monkeypatch)       # back to In Production (sent)
+    await refresh_with(change, monkeypatch)   # Packed again: the first one never arrived, so not a repeat
+    assert [u.status for u in await updates()][-1] == "sent"
+    assert [p["params"]["4"] for p in templates_to(SHREE)][-1] == "Packed"
+
+
+async def test_only_the_picked_customers_get_updates(auto, monkeypatch):
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "audience": "selected", "customers": []}, "t")
+    assert "customers" in errors
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "audience": "selected", "customers": [MEHTA[2:]]}, "t")
+    assert not errors and cfg["customers"] == [MEHTA]
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"},        # Shree: a test number, not picked
+                        ("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}},   # Mehta: picked
+                       monkeypatch)
+    assert templates_to(SHREE) == [] and [p["params"]["4"] for p in templates_to(MEHTA)] == ["Dispatched"]
+    rows = {u.so_no: u for u in await updates()}
+    assert rows["45240"].status == "sent"
+    assert rows["45231"].status == "no_number" and "picked" in rows["45231"].detail

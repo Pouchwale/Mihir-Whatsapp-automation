@@ -472,17 +472,19 @@ export interface TestOrderIn { phone: string; so_no: string; po_no: string; fg_i
 // ---------------- order auto-updates ----------------
 export interface AutoUpdateConfig {
   enabled: boolean; watch: string[]; new_lines: boolean; template: string; language: string;
-  params: Record<string, string>; audience: "test" | "everyone"; max_batch: number;
+  params: Record<string, string>; audience: "test" | "selected" | "everyone"; max_batch: number;
+  mode: "auto" | "manual" | "daily"; daily_time: string; customers: string[];
 }
 export interface AutoUpdateItem {
   id: number; at: string | null; source: string; so_no: string; po_no: string; fg_item_code: string; customer_name: string;
   is_new: boolean; changes: { field: string; label: string; old: string; new: string }[];
-  status: "sent" | "held" | "discarded" | "no_number" | "repeat" | "failed"; detail: string;
+  status: "sent" | "held" | "queued" | "replaced" | "discarded" | "no_number" | "repeat" | "failed"; detail: string;
   broadcast_id: number | null; handled_by: string;
   sends: { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string }[];
 }
 export const autoUpdates = {
-  get: (status = "") => req<{ config: AutoUpdateConfig; watchable: WaField[]; held: number; items: AutoUpdateItem[] }>(
+  get: (status = "") => req<{ config: AutoUpdateConfig; watchable: WaField[]; held: number; queued: number; waiting: AutoUpdateItem[];
+    items: AutoUpdateItem[] }>(
     `/auto-updates${status ? `?status=${status}` : ""}`),
   save: (c: AutoUpdateConfig) => req<{ ok: boolean; errors: Record<string, string>; config: AutoUpdateConfig }>(
     "/auto-updates", { method: "PUT", body: JSON.stringify(c) }),

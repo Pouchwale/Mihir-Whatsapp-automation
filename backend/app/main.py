@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI):
     await auto_updates.load()
     worker = asyncio.create_task(queue_worker.run_forever())
     scheduler.start()
+    asyncio.create_task(auto_updates.catch_up_daily())
     info = build()
     await activity.record("system", "server_started", target=f"v{VERSION}", detail={**info, "mode": s.app_mode,
                                                                                     "bot": bot_mode.mode()})

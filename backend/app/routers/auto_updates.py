@@ -2,8 +2,8 @@
 
   GET  /admin/api/auto-updates            settings, what can be watched, the latest updates
   PUT  /admin/api/auto-updates            save settings
-  POST /admin/api/auto-updates/send       send held updates   {ids}
-  POST /admin/api/auto-updates/discard    discard held updates {ids}
+  POST /admin/api/auto-updates/send       send waiting updates now (held, or queued for the daily send) {ids}
+  POST /admin/api/auto-updates/discard    discard waiting updates {ids}
 """
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ class SettingsIn(BaseModel):
     params: dict[str, str] = {}
     audience: str = "test"
     max_batch: int = 50
+    mode: str = "auto"
+    daily_time: str = "18:00"
+    customers: list[str] = []
 
 
 class IdsIn(BaseModel):
@@ -42,8 +45,10 @@ def _who(user: User | None) -> str:
 @router.get("")
 async def overview(status: str = "", db: AsyncSession = Depends(get_db)):
     held = await db.scalar(select(func.count(OrderUpdate.id)).where(OrderUpdate.status == "held"))
+    queued = await db.scalar(select(func.count(OrderUpdate.id)).where(OrderUpdate.status == "queued"))
+    waiting = await auto_updates.recent(db, limit=2000, statuses=auto_updates.WAITING)
     return {"config": auto_updates.config(), "watchable": auto_updates.watchable(), "held": held or 0,
-            "items": await auto_updates.recent(db, status=status)}
+            "queued": queued or 0, "waiting": waiting, "items": await auto_updates.recent(db, status=status)}
 
 
 @router.put("")
@@ -54,13 +59,21 @@ async def save(body: SettingsIn, user: User | None = Depends(require_admin)):
 
 @router.post("/send")
 async def send_held(body: IdsIn, db: AsyncSession = Depends(get_db), user: User | None = Depends(require_admin)):
-    ids = list((await db.execute(select(OrderUpdate.id).where(OrderUpdate.id.in_(body.ids), OrderUpdate.status == "held"))).scalars())
+    rows = (await db.execute(select(OrderUpdate.id, OrderUpdate.status).where(
+        OrderUpdate.id.in_(body.ids), OrderUpdate.status.in_(auto_updates.WAITING)))).all()
+    ids = [r.id for r in rows]
     if not ids:
         raise HTTPException(400, "None of these updates is waiting to be sent.")
     if not auto_updates.config()["template"]:
         raise HTTPException(400, "Choose the WhatsApp template first.")
     await db.commit()
-    bid = await auto_updates.send(ids, by=_who(user))
+    held = [r.id for r in rows if r.status == "held"]
+    queued = [r.id for r in rows if r.status == "queued"]
+    bid = None
+    if held:
+        bid = await auto_updates.send(held, by=_who(user))
+    if queued:  # through the daily merge: one message per line, with its latest details
+        bid = await auto_updates.send_daily(by=_who(user), only=queued) or bid
     await activity.record("bot", "order_updates_released", target=str(len(ids)), detail={"ids": ids[:200], "broadcast": bid})
     return {"ok": True, "count": len(ids), "broadcast_id": bid}
 

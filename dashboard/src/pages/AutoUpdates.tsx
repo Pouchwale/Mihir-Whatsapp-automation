@@ -9,6 +9,8 @@ import { TemplateBubble, TemplateSelect, TemplateValues, guessParams, sampleValu
 const STATUS: Record<AutoUpdateItem["status"], { label: string; tone: string }> = {
   sent: { label: "sent", tone: "green" },
   held: { label: "waiting for you", tone: "amber" },
+  queued: { label: "in the daily send", tone: "blue" },
+  replaced: { label: "replaced by a newer change", tone: "slate" },
   discarded: { label: "discarded", tone: "slate" },
   no_number: { label: "not sent", tone: "slate" },
   repeat: { label: "already sent", tone: "slate" },
@@ -37,7 +39,9 @@ export default function AutoUpdates() {
     ?? templates.find((t) => t.name === cfg.template) ?? null : null;
   const dirty = !!cfg && !!saved && JSON.stringify(cfg) !== JSON.stringify(saved);
   const items = data.data?.items ?? [];
-  const held = items.filter((i) => i.status === "held");
+  const waiting = data.data?.waiting ?? [];
+  const held = waiting.filter((i) => i.status === "held");
+  const queued = waiting.filter((i) => i.status === "queued");
   const watchable = data.data?.watchable ?? [];
   const preview = useMemo(() => (cfg ? sampleValues(cfg.params) : {}), [cfg]);
 
@@ -70,8 +74,9 @@ export default function AutoUpdates() {
       <div>
         <h1 className="page-title">Order auto-updates</h1>
         <p className="page-sub max-w-3xl">
-          When an order line changes at the order refresh (for example its status moves to "Ready for dispatch"), the
-          customer gets one of your approved WhatsApp templates about it, automatically. Changing a test order on
+          When an order line changes at the order refresh (for example its Real status moves to "Ready for dispatch"),
+          the customer gets one of your approved WhatsApp templates about it: at once, when you send it, or once a
+          day, as you choose under "When to send". Changing a test order on
           the <Link className="underline" to="/test-data">Test data</Link> page counts as a change too, so you can try it
           with your own number.
         </p>
@@ -85,8 +90,8 @@ export default function AutoUpdates() {
             <div>
               <div className="font-display font-black uppercase text-lg leading-none">Waiting for you: {held.length}</div>
               <p className="text-sm font-semibold text-slate-700 mt-1">
-                One refresh changed more lines than your limit, so no customer was messaged. Check them, then send
-                or discard.
+                No customer has been messaged about these yet. Check them, then send or discard. Each one says why it
+                is waiting.
               </p>
             </div>
             <div className="flex gap-2">
@@ -97,6 +102,28 @@ export default function AutoUpdates() {
             </div>
           </div>
           <UpdateTable items={held} ticked={ticked} onTick={setTicked} />
+        </div>
+      )}
+
+      {queued.length > 0 && (
+        <div className="card space-y-3 border-sky-300 bg-sky-50">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-display font-black uppercase text-lg leading-none">
+                In the next daily send ({saved?.daily_time} India time): {queued.length}</div>
+              <p className="text-sm font-semibold text-slate-700 mt-1">
+                A line that changes again before then gets one message with its latest details; one that changes
+                back to how it was gets none.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button className="btn-primary" disabled={busy} onClick={() => act("send", queued.map((q) => q.id))}>
+                <Send className="w-4 h-4" /> Send all now</button>
+              <button className="btn-ghost" disabled={busy} onClick={() => act("discard", queued.map((q) => q.id))}>
+                <Trash2 className="w-4 h-4" /> Discard all</button>
+            </div>
+          </div>
+          <UpdateTable items={queued} />
         </div>
       )}
 
@@ -148,7 +175,30 @@ export default function AutoUpdates() {
             )}
 
             <div>
-              <Label>3. Who gets them</Label>
+              <Label>3. When to send</Label>
+              <div className="space-y-1 mt-1">
+                <label className="flex items-start gap-2 font-semibold cursor-pointer">
+                  <input type="radio" className="mt-1" checked={cfg.mode === "auto"} onChange={() => set({ mode: "auto" })} />
+                  <span>Automatically, as soon as the change is noticed (at each order refresh).</span>
+                </label>
+                <label className="flex items-start gap-2 font-semibold cursor-pointer">
+                  <input type="radio" className="mt-1" checked={cfg.mode === "manual"} onChange={() => set({ mode: "manual" })} />
+                  <span>Manually: every change waits at the top of this page until you send or discard it.</span>
+                </label>
+                <label className="flex items-start gap-2 font-semibold cursor-pointer">
+                  <input type="radio" className="mt-1" checked={cfg.mode === "daily"} onChange={() => set({ mode: "daily" })} />
+                  <span className="flex flex-wrap items-center gap-2">Once a day at
+                    <input type="time" className={`input w-28 !h-8 ${errors.daily_time ? "border-rose-400" : ""}`} value={cfg.daily_time}
+                      onChange={(e) => set({ mode: "daily", daily_time: e.target.value })} />
+                    India time: the day's changes go out together, one message per order line.</span>
+                </label>
+              </div>
+              {errors.mode && <div className="text-xs text-rose-600 mt-1">{errors.mode}</div>}
+              {errors.daily_time && <div className="text-xs text-rose-600 mt-1">{errors.daily_time}</div>}
+            </div>
+
+            <div>
+              <Label>4. Who gets them</Label>
               <div className="space-y-1 mt-1">
                 <label className="flex items-start gap-2 font-semibold cursor-pointer">
                   <input type="radio" className="mt-1" checked={cfg.audience === "test"} onChange={() => set({ audience: "test" })} />
@@ -156,15 +206,22 @@ export default function AutoUpdates() {
                     your <Link className="underline" to="/test-data">Test data</Link> customers.</span>
                 </label>
                 <label className="flex items-start gap-2 font-semibold cursor-pointer">
+                  <input type="radio" className="mt-1" checked={cfg.audience === "selected"} onChange={() => set({ audience: "selected" })} />
+                  <span>Only the customers I pick below: they get every update of their own orders.</span>
+                </label>
+                <label className="flex items-start gap-2 font-semibold cursor-pointer">
                   <input type="radio" className="mt-1" checked={cfg.audience === "everyone"} onChange={() => set({ audience: "everyone" })} />
                   <span>Every customer whose order changed. WhatsApp charges for each template message.</span>
                 </label>
               </div>
               {errors.audience && <div className="text-xs text-rose-600 mt-1">{errors.audience}</div>}
+              {cfg.audience === "selected" && (
+                <CustomerPicker value={cfg.customers} onChange={(customers) => set({ customers })} error={errors.customers} />
+              )}
             </div>
 
             <div>
-              <Label>4. Safety limit</Label>
+              <Label>5. Safety limit</Label>
               <div className="flex items-center gap-2 mt-1 font-semibold">
                 Hold for me when more than
                 <input type="number" min={1} max={5000} className={`input w-24 !h-9 ${errors.max_batch ? "border-rose-400" : ""}`}
@@ -202,6 +259,45 @@ export default function AutoUpdates() {
         <div className="font-display font-black uppercase text-lg leading-none">Latest updates</div>
         {items.length === 0 ? <Empty>No order changes yet.</Empty> : <UpdateTable items={items} />}
       </div>
+    </div>
+  );
+}
+
+/** Tick the customers who get auto-updates. Searchable; the ticked ones stay listed first. */
+function CustomerPicker({ value, onChange, error }: { value: string[]; onChange: (v: string[]) => void; error?: string }) {
+  const list = usePoll(() => api.waRecipients(), 0);
+  const [find, setFind] = useState("");
+  const all = list.data ?? [];
+  const picked = new Set(value);
+  const q = find.trim().toLowerCase();
+  const digits = q.replace(/\D/g, "");
+  const shown = all
+    .filter((c) => !q || c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q) || (digits !== "" && c.phone.includes(digits)))
+    .sort((a, b) => Number(picked.has(b.phone)) - Number(picked.has(a.phone)));
+  const toggle = (phone: string) => onChange(picked.has(phone) ? value.filter((p) => p !== phone) : [...value, phone]);
+  const unknown = value.filter((p) => !all.some((c) => c.phone === p));
+  return (
+    <div className="mt-2 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-extrabold uppercase tracking-[0.04em]">Customers ({value.length} ticked)</span>
+        {value.length > 0 && <button className="text-xs underline" onClick={() => onChange([])}>Clear</button>}
+      </div>
+      <input className={`input w-full !h-9 ${error ? "border-rose-400" : ""}`} placeholder="Find by name, code or number…"
+        value={find} onChange={(e) => setFind(e.target.value)} />
+      <div className="border-2 border-ink rounded-lg max-h-64 overflow-y-auto">
+        {shown.map((c) => (
+          <label key={c.phone} className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 text-sm cursor-pointer hover:bg-slate-50">
+            <input type="checkbox" checked={picked.has(c.phone)} onChange={() => toggle(c.phone)} />
+            <span className="flex-1 min-w-0 truncate"><b>{c.name || "(no name)"}</b>{c.code && <span className="text-xs text-slate-600"> · {c.code}</span>}</span>
+            <span className="text-[11px] text-slate-600 font-mono">+{c.phone}</span>
+          </label>
+        ))}
+        {!shown.length && <div className="px-3 py-4 text-sm text-slate-600">{list.data ? "No customer found." : "Loading…"}</div>}
+      </div>
+      {unknown.length > 0 && (
+        <p className="text-xs text-amber-700">{unknown.length} ticked number(s) are no longer on the customer list: +{unknown.join(", +")}</p>
+      )}
+      {error && <div className="text-xs text-rose-600">{error}</div>}
     </div>
   );
 }

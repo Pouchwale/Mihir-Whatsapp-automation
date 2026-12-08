@@ -460,9 +460,11 @@ class OrderUpdate(Base):
     """One order line whose watched details changed (or that is new), and what was done about it:
     the WhatsApp template sent to its customer by services/auto_updates.py.
 
-    status: sent (handed to a broadcast; per-number results are in that broadcast) | held (too many
-    changes in one refresh, waiting for a person) | discarded | no_number (no customer number to send
-    to, or only test numbers get updates yet) | repeat (the same change was already sent) | failed."""
+    status: sent (handed to a broadcast; per-number results are in that broadcast) | held (waiting for a
+    person: too many changes in one refresh, or sending is set to manual) | queued (waiting for the
+    daily send) | replaced (a newer change of the line went in the daily send instead) | discarded |
+    no_number (no customer number to send to, or only test numbers get updates yet) | repeat (the same
+    change was already sent) | failed."""
 
     __tablename__ = "order_updates"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

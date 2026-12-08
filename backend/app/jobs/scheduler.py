@@ -6,7 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from ..config import get_settings
-from ..services import db_backup, recovery, templates, wati_status
+from ..services import auto_updates, db_backup, recovery, templates, wati_status
 
 
 def _backup_trigger(hhmm: str) -> CronTrigger:
@@ -41,6 +41,9 @@ def start() -> None:
                       replace_existing=True, max_instances=1, coalesce=True)
     scheduler.add_job(db_backup.run, _backup_trigger(s.db_backup_time), id="db_backup", replace_existing=True,
                       misfire_grace_time=6 * 3600, coalesce=True)
+    # Order auto-updates set to "once a day": India time, like the backup.
+    scheduler.add_job(auto_updates.run_daily_job, _backup_trigger(auto_updates.config()["daily_time"]),
+                      id="auto_updates_daily", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
     scheduler.start()
     log.info("scheduler_started", customer_sync_cron=s.customer_sync_cron, order_refresh_minutes=s.order_refresh_minutes)
 
@@ -58,6 +61,12 @@ def reschedule() -> None:
         log.info("scheduler_rescheduled", customer_sync_cron=s.customer_sync_cron, order_refresh_minutes=s.order_refresh_minutes)
     except Exception as e:  # noqa: BLE001 - a bad cron must not take the scheduler down
         log.error("reschedule_failed", error=str(e))
+
+
+def reschedule_daily_updates() -> None:
+    """The daily order-update time changed on the dashboard."""
+    if scheduler.running:
+        scheduler.reschedule_job("auto_updates_daily", trigger=_backup_trigger(auto_updates.config()["daily_time"]))
 
 
 def shutdown() -> None:

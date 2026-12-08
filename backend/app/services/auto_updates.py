@@ -8,12 +8,16 @@ the same steps (`test_order_changed`), so the whole thing can be tried with your
 
 What keeps it safe:
   * off until switched on, and then only test numbers (Settings test numbers and Test data
-    customers) until it is set to everyone;
+    customers) until it is set to the customers you pick, or to everyone;
   * the first import has nothing to compare with, so it never sends;
   * a refresh that changes more lines than `max_batch` (a renamed column, a wrong file) sends
     nothing: the lines are held for a person to send or discard, and the "order_updates" email list
     is told;
   * the same change of the same line is never sent twice within a day;
+  * when they go out is a setting (`mode`): at once ("auto"), only when a person sends them from
+    the dashboard ("manual"), or together once a day at `daily_time`, India time ("daily"). A line
+    that changed more than once before the daily send gets one message with its latest details, and
+    one that changed back to how it was gets none;
   * each send goes through wa_send.send: the number must own the order line, the bot's Offline
     switch is obeyed (test numbers only), and every result is in the broadcast's own log.
 """
@@ -21,8 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import structlog
 from sqlalchemy import func, select
@@ -35,9 +40,12 @@ log = structlog.get_logger(__name__)
 
 KEY = "auto_updates"
 REPEAT_WINDOW = timedelta(hours=24)
-AUDIENCES = ("test", "everyone")
+AUDIENCES = ("test", "selected", "everyone")  # test numbers / only the customers picked / every customer
+MODES = ("auto", "manual", "daily")  # when updates go out: at once, when a person sends them, once a day
+IST = timedelta(hours=5, minutes=30)  # the daily time is India time; everything stored is UTC
 DEFAULTS: dict = {"enabled": False, "watch": ["real_status"], "new_lines": False, "template": "", "language": "",
-                  "params": {}, "audience": "test", "max_batch": 50}
+                  "params": {}, "audience": "test", "max_batch": 50, "mode": "auto", "daily_time": "18:00",
+                  "customers": []}
 NOT_WATCHABLE = {"so_no", "po_no", "fg_item_code"}  # these say WHICH line it is; a new value is a new line
 _cfg: dict = dict(DEFAULTS)
 
@@ -77,7 +85,29 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         errors["watch"] = "Not an order column that can be watched: " + ", ".join(bad)
     new["enabled"], new["new_lines"] = bool(new.get("enabled")), bool(new.get("new_lines"))
     if new.get("audience") not in AUDIENCES:
-        errors["audience"] = "Choose test numbers only, or everyone."
+        errors["audience"] = "Choose test numbers only, the customers you pick, or everyone."
+    from ..utils.phone import normalize_phone
+
+    picked, bad_numbers = [], []
+    for raw in (new.get("customers") or []) if isinstance(new.get("customers"), list) else []:
+        pr = normalize_phone(raw)
+        if pr.ok and pr.phone not in picked:
+            picked.append(pr.phone)
+        elif not pr.ok:
+            bad_numbers.append(str(raw))
+    new["customers"] = picked
+    if bad_numbers:
+        errors["customers"] = "Not a WhatsApp number: " + ", ".join(bad_numbers[:5])
+    elif new.get("audience") == "selected" and not picked:
+        errors["customers"] = "Tick at least one customer."
+    if new.get("mode") not in MODES:
+        errors["mode"] = "Choose automatic, manual or once a day."
+    new["daily_time"] = str(new.get("daily_time") or "").strip()
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", new["daily_time"])
+    if not m or int(m[1]) > 23 or int(m[2]) > 59:
+        errors["daily_time"] = "A time like 18:00 (24-hour, India time)."
+    else:
+        new["daily_time"] = f"{int(m[1]):02d}:{m[2]}"
     try:
         new["max_batch"] = int(new.get("max_batch"))
         if not 1 <= new["max_batch"] <= 5000:
@@ -107,8 +137,15 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
             row.value = json.dumps(new)
     _cfg.clear()
     _cfg.update(new)
+    try:
+        from ..jobs import scheduler  # late: the scheduler imports this module
+
+        scheduler.reschedule_daily_updates()
+    except Exception as e:  # noqa: BLE001 - the settings are saved; a scheduler hiccup is only logged
+        log.warning("auto_updates_reschedule_failed", error=str(e))
     await activity.record("settings", "auto_updates_saved", target=new["template"] or "-",
-                          detail={k: new[k] for k in ("enabled", "watch", "new_lines", "audience", "max_batch")})
+                          detail={**{k: new[k] for k in ("enabled", "watch", "new_lines", "audience", "max_batch",
+                                                         "mode", "daily_time")}, "customers": len(new["customers"])})
     return config(), {}
 
 
@@ -132,9 +169,14 @@ class Change:
     changes: list[dict] = field(default_factory=list)
 
     def signature(self) -> str:
-        new = {c["field"]: _norm(c["new"]).casefold() for c in self.changes}
-        raw = json.dumps([self.key, self.is_new, sorted(new.items())], ensure_ascii=False)
-        return hashlib.sha256(raw.encode()).hexdigest()
+        return _signature(self.key, self.is_new, self.changes)
+
+
+def _signature(key: Key, is_new: bool, changes: list[dict]) -> str:
+    """The line and its new values: the same change of the same line has the same signature."""
+    new = {c["field"]: _norm(c["new"]).casefold() for c in changes}
+    raw = json.dumps([list(key), is_new, sorted(new.items())], ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 async def snapshot(db, *, test: bool = False) -> dict[Key, dict | None] | None:
@@ -211,33 +253,127 @@ async def test_order_changed(old: dict | None, new: OrderCache) -> None:
 
 
 async def handle(changes: list[Change], source: str) -> list[int]:
-    """Write the changes down, then send them - or hold them all when there are too many."""
+    """Write the changes down, then act on them as the sending mode says: send now (auto), wait for a
+    person (manual), or wait for the daily send (daily). Too many at once are always held."""
     if not changes:
         return []
     held = len(changes) > _cfg["max_batch"]
+    mode = _cfg["mode"]
+    if held:
+        status, detail = "held", (f"{len(changes)} lines changed in one go (the limit is {_cfg['max_batch']}), "
+                                  "so nothing was sent. Check them and send or discard.")
+    elif mode == "manual":
+        status, detail = "held", "Sending is set to manual: check it, then send or discard."
+    elif mode == "daily":
+        status, detail = "queued", f"Goes out in the daily send at {_cfg['daily_time']} (India time)."
+    else:
+        status, detail = "held", None  # sent straight away below
     async with session_scope() as db:
         rows = [OrderUpdate(source=source, so_no=c.so_no, po_no=c.po_no or None, fg_item_code=c.fg_item_code or None,
                             customer_name=c.customer_name, is_new=c.is_new, signature=c.signature(),
-                            changes=json.dumps(c.changes, ensure_ascii=False), status="held",
-                            detail=(f"{len(changes)} lines changed in one go (the limit is {_cfg['max_batch']}), "
-                                    "so nothing was sent. Check them and send or discard.") if held else None)
+                            changes=json.dumps(c.changes, ensure_ascii=False), status=status, detail=detail)
                 for c in changes]
         db.add_all(rows)
         await db.flush()
         ids = [r.id for r in rows]
-    log.info("order_updates_found", count=len(ids), held=held, source=source)
+    log.info("order_updates_found", count=len(ids), held=held, mode=mode, source=source)
     if held:
         await alerts.notify(f"{len(ids)} order updates are waiting for you",
                             f"One {source} changed {len(ids)} order lines, more than the {_cfg['max_batch']} allowed "
                             "at once, so no customer was messaged. Open Auto updates on the dashboard to send or "
                             "discard them.", level="warning", topic="order_updates")
         return ids
+    if mode in ("manual", "daily"):
+        return ids
     await send(ids, by="auto update")
     return ids
 
 
+def _line_key(u: OrderUpdate) -> Key:
+    return (_norm(u.so_no).upper(), _norm(u.po_no).upper(), _norm(u.fg_item_code).upper())
+
+
+def last_daily_time(now: datetime | None = None) -> datetime:
+    """The most recent moment (UTC, naive like every stored time) the daily send was due."""
+    now = now or utcnow()
+    h, m = (int(x) for x in _cfg["daily_time"].split(":"))
+    due = (now + IST).replace(hour=h, minute=m, second=0, microsecond=0) - IST
+    return due if due <= now else due - timedelta(days=1)
+
+
+async def send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
+    """Send everything waiting for the daily send: one message per order line, with its latest details.
+    Older changes of the same line are marked replaced, and a line that changed back to how it was
+    gets nothing. Returns the broadcast id, if any. The scheduled send does nothing while auto-updates
+    are off; `only` (a person pressing Send now) sends those queued updates whatever the switch says."""
+    if only is None and not _cfg["enabled"]:
+        return None
+    ids: list[int] = []
+    async with session_scope() as db:
+        q = select(OrderUpdate).where(OrderUpdate.status == "queued").order_by(OrderUpdate.id)
+        if only is not None:
+            q = q.where(OrderUpdate.id.in_(only))
+        rows = list((await db.execute(q)).scalars())
+        groups: dict[Key, list[OrderUpdate]] = {}
+        for u in rows:
+            groups.setdefault(_line_key(u), []).append(u)
+        for key, group in groups.items():
+            last = group[-1]
+            for u in group[:-1]:
+                u.status, u.handled_by = "replaced", by
+                u.detail = "This line changed again later; that newer change went out instead."
+            if len(group) > 1:
+                first_old: dict[str, str] = {}
+                latest: dict[str, dict] = {}
+                for u in group:
+                    for c in json.loads(u.changes or "[]"):
+                        first_old.setdefault(c["field"], c["old"])
+                        latest[c["field"]] = c
+                merged = [{**c, "old": first_old[f]} for f, c in latest.items()
+                          if _norm(first_old[f]).casefold() != _norm(c["new"]).casefold()]
+                is_new = any(u.is_new for u in group)
+                if not merged and not is_new:
+                    last.status, last.handled_by = "discarded", by
+                    last.detail = "It changed back to how it was before the daily send, so there was nothing to tell."
+                    continue
+                last.changes, last.is_new = json.dumps(merged, ensure_ascii=False), is_new
+                last.signature = _signature(key, is_new, merged)
+            ids.append(last.id)
+    log.info("order_updates_daily", lines=len(ids), queued=len(rows))
+    return await send(ids, by=by) if ids else None
+
+
+async def catch_up_daily() -> None:
+    """At startup: a daily send that was due while the server was asleep or restarting goes out now.
+    Never raises."""
+    try:
+        if not _cfg["enabled"]:
+            return
+        async with session_scope() as db:
+            overdue = await db.scalar(select(func.count(OrderUpdate.id)).where(
+                OrderUpdate.status == "queued", OrderUpdate.created_at < last_daily_time()))
+        if overdue:
+            log.info("order_updates_daily_catch_up", overdue=overdue)
+            await send_daily(by="daily send (caught up after a restart)")
+    except Exception:  # noqa: BLE001
+        log.exception("order_updates_daily_catch_up_failed")
+
+
+async def run_daily_job() -> None:
+    """The scheduler's daily job. Never raises."""
+    try:
+        await send_daily()
+    except Exception as e:  # noqa: BLE001
+        log.exception("order_updates_daily_failed")
+        await alerts.notify("The daily order-update send failed", f"{type(e).__name__}: {e}", topic="order_updates")
+
+
 def _may_get(c: Customer) -> bool:
-    return _cfg["audience"] == "everyone" or bool(c.is_test) or bot_mode.is_test_number(c.phone_e164)
+    if _cfg["audience"] == "everyone":
+        return True
+    if _cfg["audience"] == "selected":
+        return c.phone_e164 in _cfg["customers"]
+    return bool(c.is_test) or bot_mode.is_test_number(c.phone_e164)
 
 
 async def _line(db, u: OrderUpdate) -> OrderCache | None:
@@ -266,10 +402,11 @@ async def send(ids: list[int], by: str) -> int | None:
                 u.status, u.detail = "failed", "This order line is no longer in the order table, or is on it twice."
                 continue
             u.order_id = line.id
-            repeat = await db.scalar(select(func.count(OrderUpdate.id)).where(
+            earlier = (await db.execute(select(OrderUpdate).where(
                 OrderUpdate.signature == u.signature, OrderUpdate.status == "sent", OrderUpdate.created_at >= since,
-                OrderUpdate.id != u.id))
-            if repeat:
+                OrderUpdate.id != u.id))).scalars().all()
+            # only one that really reached someone counts: a send WhatsApp refused may be tried again
+            if any([await _reached(db, e) for e in earlier]):
                 u.status, u.detail = "repeat", "The same change was already sent in the last 24 hours."
                 continue
             owners = await wa_send.owners(db, line)
@@ -277,6 +414,8 @@ async def send(ids: list[int], by: str) -> int | None:
             if not allowed:
                 u.status = "no_number"
                 u.detail = ("No customer number on the customer list for this order." if not owners else
+                            (f"{len(owners)} number(s) own this order, but none of them is one of the customers "
+                             "picked under Auto updates -> Who gets them.") if _cfg["audience"] == "selected" else
                             f"{len(owners)} number(s) own this order, but auto updates go to test numbers only "
                             "for now (Auto updates -> Who gets them).")
                 continue
@@ -298,22 +437,41 @@ async def send(ids: list[int], by: str) -> int | None:
     return bid
 
 
+WAITING = ("held", "queued")  # updates a person may still send or discard
+
+
+async def _results(db, broadcast_id: int | None) -> list[dict]:
+    b = await db.get(TemplateBroadcast, broadcast_id) if broadcast_id else None
+    return json.loads(b.results or "[]") if b is not None else []
+
+
+async def _reached(db, u: OrderUpdate) -> bool:
+    """Did this update reach at least one number? Still sending counts as yes (no double send)."""
+    b = await db.get(TemplateBroadcast, u.broadcast_id) if u.broadcast_id else None
+    if b is None:
+        return True  # handed over but not recorded yet: assume it is on its way
+    mine = [x for x in json.loads(b.results or "[]") if x.get("order_id") == u.order_id]
+    return any(x.get("state") == "sent" for x in mine) or (b.status == "running" and not mine)
+
+
 async def discard(ids: list[int], by: str) -> int:
     n = 0
     async with session_scope() as db:
         for i in ids:
             u = await db.get(OrderUpdate, i)
-            if u is not None and u.status == "held":
+            if u is not None and u.status in WAITING:
                 u.status, u.handled_by, u.detail = "discarded", by, f"Discarded by {by}."
                 n += 1
     return n
 
 
 # ---------------- the log ----------------
-async def recent(db, limit: int = 200, status: str = "") -> list[dict]:
+async def recent(db, limit: int = 200, status: str = "", statuses: tuple[str, ...] = ()) -> list[dict]:
     q = select(OrderUpdate).order_by(OrderUpdate.id.desc()).limit(limit)
     if status:
         q = q.where(OrderUpdate.status == status)
+    if statuses:
+        q = q.where(OrderUpdate.status.in_(statuses))
     rows = (await db.execute(q)).scalars().all()
     results: dict[int, list[dict]] = {}
     for bid in {r.broadcast_id for r in rows if r.broadcast_id}:
@@ -323,9 +481,13 @@ async def recent(db, limit: int = 200, status: str = "") -> list[dict]:
     for r in rows:
         sends = [{"phone": x.get("phone"), "name": x.get("name"), "state": x.get("state"), "error": x.get("error")}
                  for x in results.get(r.broadcast_id or 0, []) if x.get("order_id") == r.order_id]
+        status, detail = r.status, r.detail or ""
+        if status == "sent" and sends and not any(x["state"] == "sent" for x in sends):
+            # handed to WhatsApp, but no number got it: say so instead of "sent"
+            status, detail = "failed", detail or "WhatsApp did not deliver it to any number."
         out.append({"id": r.id, "at": r.created_at.isoformat() if r.created_at else None, "source": r.source,
                     "so_no": r.so_no, "po_no": r.po_no or "", "fg_item_code": r.fg_item_code or "",
                     "customer_name": r.customer_name or "", "is_new": r.is_new, "changes": json.loads(r.changes or "[]"),
-                    "status": r.status, "detail": r.detail or "", "broadcast_id": r.broadcast_id,
+                    "status": status, "detail": detail, "broadcast_id": r.broadcast_id,
                     "handled_by": r.handled_by or "", "sends": sends})
     return out
