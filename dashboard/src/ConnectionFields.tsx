@@ -1,4 +1,4 @@
-import { ReactNode, useState } from "react";
+import { CSSProperties, ReactNode } from "react";
 import { ConnField } from "./api";
 
 /** Small building blocks shared by the two connection forms. */
@@ -41,21 +41,30 @@ export function Choice({ value, choices, onChange, labels }: { value: string; ch
 
 /** A stored password: shown as dots until the user chooses to replace it. */
 export function Secret({ field, value, onChange, placeholder }: { field: ConnField | undefined; value: string | null; onChange: (v: string | null) => void; placeholder?: string }) {
-  const [editing, setEditing] = useState(false);
+  // value null = keep the saved one (also what the form goes back to after Save); "" or text = replacing it
   const isSet = !!field?.is_set;
-  if (!editing && isSet && value === null) {
+  if (isSet && value === null) {
     return (
       <div className="flex items-center gap-2">
         <input className="input flex-1 font-mono text-xs" value={String(field?.value ?? "••••")} disabled />
-        <button type="button" className="btn-ghost text-xs" onClick={() => { setEditing(true); onChange(""); }}>Change</button>
+        <button type="button" className="btn-ghost text-xs" onClick={() => onChange("")}>Change</button>
       </div>
     );
   }
+  // A plain text box drawn as dots, not type="password": browsers fill password boxes with a saved
+  // sign-in password on their own, which then gets saved here as the key without anyone noticing.
+  const typed = (value ?? "").trim();
   return (
-    <div className="flex items-center gap-2">
-      <input type="password" className="input flex-1" autoComplete="new-password" placeholder={placeholder || (isSet ? "enter the new value" : "")}
-        value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
-      {isSet && <button type="button" className="btn-ghost text-xs" onClick={() => { setEditing(false); onChange(null); }}>Keep saved</button>}
+    <div>
+      <div className="flex items-center gap-2">
+        <input type="text" className="input flex-1 font-mono text-xs" autoComplete="off" spellCheck={false} autoFocus={isSet}
+          name="connection-secret" data-lpignore="true" data-1p-ignore="true" data-form-type="other"
+          style={{ WebkitTextSecurity: "disc" } as CSSProperties}
+          placeholder={placeholder || (isSet ? "paste the new value" : "")}
+          value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
+        {isSet && <button type="button" className="btn-ghost text-xs" onClick={() => onChange(null)}>Keep saved</button>}
+      </div>
+      {typed && <div className="text-xs text-emerald-700 mt-0.5">New value: {typed.length} characters, ends {typed.slice(-4)} - press Save to keep it.</div>}
     </div>
   );
 }

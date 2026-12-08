@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 
 import structlog
-from sqlalchemy import select, text, update
+from sqlalchemy import func, or_, select, text, update
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import InboundQueue, utcnow
+from ..models import InboundQueue, MessageLog, utcnow
 from ..services import alerts
+from ..services.wati import start_call_timing
 from ..services.processor import process_payload
 
 log = structlog.get_logger(__name__)
@@ -30,7 +32,9 @@ async def _claim() -> InboundQueue | None:
     UPDATE actually changed a row owns that id, so two workers can never claim the same message."""
     for _ in range(5):  # a lost race just means someone else took that one; try the next
         async with session_scope() as db:
-            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued").order_by(InboundQueue.id).limit(1))
+            ready = or_(InboundQueue.hold_until.is_(None), InboundQueue.hold_until <= utcnow())
+            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued", ready)
+                                     .order_by(InboundQueue.id).limit(1))
             if row_id is None:
                 return None
             res = await db.execute(
@@ -43,9 +47,36 @@ async def _claim() -> InboundQueue | None:
     return None
 
 
+async def _reported_twice(item: InboundQueue) -> bool:
+    """A held new-contact report (routers/webhook.py) whose message WATI also sent as "message":
+    that one is answered, so this one is dropped - else the customer gets two answers."""
+    if item.hold_until is None:
+        return False
+    from ..routers.webhook import SAME_MESSAGE_WINDOW
+
+    created = item.created_at or utcnow()
+    async with session_scope() as db:
+        other = await db.scalar(select(func.count(InboundQueue.id)).where(
+            InboundQueue.phone_e164 == item.phone_e164, InboundQueue.id != item.id, InboundQueue.hold_until.is_(None),
+            InboundQueue.created_at >= created - SAME_MESSAGE_WINDOW, InboundQueue.created_at <= created + SAME_MESSAGE_WINDOW))
+        if not other:
+            return False
+        await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(
+            status="done", error="also reported as \"message\" - answered once, there", updated_at=utcnow()))
+        if item.message_log_id:
+            await db.execute(update(MessageLog).where(MessageLog.id == item.message_log_id).values(outcome="duplicate"))
+    log.info("queue_item_reported_twice", id=item.id, phone_e164=item.phone_e164)
+    return True
+
+
 async def _process(item: InboundQueue) -> None:
+    if await _reported_twice(item):
+        return
     payload = json.loads(item.payload)
     limit = get_settings().queue_item_timeout_sec
+    started = time.perf_counter()
+    wati_calls = start_call_timing()
+    outcome = "done"
     try:
         # One slow WhatsApp or speech-to-text call must never hold up every other customer behind it.
         async with session_scope() as db:
@@ -53,6 +84,7 @@ async def _process(item: InboundQueue) -> None:
         async with session_scope() as db:
             await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(status="done", error=None, updated_at=utcnow()))
     except Exception as e:  # noqa: BLE001
+        outcome = "failed"
         err = f"timed out after {limit}s" if isinstance(e, asyncio.TimeoutError) else str(e)
         log.error("queue_item_failed", id=item.id, error=err)
         if isinstance(e, asyncio.TimeoutError):
@@ -60,6 +92,22 @@ async def _process(item: InboundQueue) -> None:
         async with session_scope() as db:
             status = "failed" if item.attempts >= MAX_ATTEMPTS else "queued"
             await db.execute(update(InboundQueue).where(InboundQueue.id == item.id).values(status=status, error=err[:2000], updated_at=utcnow()))
+    finally:
+        _log_timing(item, started, wati_calls, outcome)
+
+
+def _log_timing(item: InboundQueue, started: float, wati_calls: list[int], outcome: str) -> None:
+    """One line per customer message: how long it waited in the queue, how long handling took,
+    and how much of that was WATI. `held` messages (a new contact's first report) wait on purpose."""
+    try:
+        handled_ms = round((time.perf_counter() - started) * 1000)
+        waited_ms = round((utcnow() - item.created_at).total_seconds() * 1000) - handled_ms if item.created_at else None
+        wati_ms = sum(wati_calls)
+        log.info("message_timing", id=item.id, outcome=outcome, held=item.hold_until is not None,
+                 queued_ms=waited_ms, handled_ms=handled_ms, wati_ms=wati_ms, wati_calls=len(wati_calls),
+                 our_ms=handled_ms - wati_ms, total_ms=(waited_ms or 0) + handled_ms)
+    except Exception as e:  # noqa: BLE001 - a timing line must never break message handling
+        log.warning("message_timing_failed", error=str(e))
 
 
 async def _recover_stuck() -> None:

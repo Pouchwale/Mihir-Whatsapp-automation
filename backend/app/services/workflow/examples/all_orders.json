@@ -1,0 +1,210 @@
+{
+ "schema": 1,
+ "title": "All my orders (facility)",
+ "description": "Lists every open order line on the customer's number with its status, in one message.",
+ "start": "find",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "All my orders",
+     "hi": "मेरे सभी ऑर्डर",
+     "gu": "મારા બધા ઓર્ડર"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "Every order on your number and its status",
+     "hi": "आपके नंबर के सभी ऑर्डर और उनका स्टेटस",
+     "gu": "તમારા નંબરના બધા ઓર્ડર અને તેમનું સ્ટેટસ"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "find",
+   "type": "data",
+   "title": "All their order lines",
+   "x": 40,
+   "y": 40,
+   "source": "orders",
+   "find": "all",
+   "group": "line",
+   "sort": "newest",
+   "limit": 10,
+   "store": "orders",
+   "list_line": "SO {so_no} · {fg_item_code}: {real_status}"
+  },
+  {
+   "id": "show",
+   "type": "message",
+   "title": "The list",
+   "x": 380,
+   "y": 40,
+   "text": {
+    "en": "*Your orders*\n{orders_list}",
+    "hi": "*आपके ऑर्डर*\n{orders_list}",
+    "gu": "*તમારા ઓર્ડર*\n{orders_list}"
+   }
+  },
+  {
+   "id": "many",
+   "type": "condition",
+   "title": "More than 10?",
+   "x": 720,
+   "y": 40,
+   "branches": [
+    {
+     "id": "more",
+     "label": "Yes",
+     "when": {
+      "var": "orders_count",
+      "op": "gt",
+      "value": "10"
+     }
+    }
+   ]
+  },
+  {
+   "id": "more_note",
+   "type": "message",
+   "title": "Only the latest 10",
+   "x": 720,
+   "y": 260,
+   "text": {
+    "en": "These are your latest 10 of {orders_count}. Choose *Order status* to look up any other order.",
+    "hi": "ये आपके {orders_count} में से नवीनतम 10 हैं। किसी और ऑर्डर के लिए *ऑर्डर स्टेटस* चुनें।",
+    "gu": "આ તમારા {orders_count} માંથી છેલ્લા 10 છે. બીજા કોઈ ઓર્ડર માટે *ઓર્ડર સ્ટેટસ* પસંદ કરો."
+   }
+  },
+  {
+   "id": "none",
+   "type": "message",
+   "title": "No orders",
+   "x": 380,
+   "y": 260,
+   "text": {
+    "en": "I could not find an open order for this number yet.",
+    "hi": "इस नंबर पर अभी कोई ऑर्डर नहीं मिला।",
+    "gu": "આ નંબર પર હજી કોઈ ઓર્ડર મળ્યો નથી."
+   }
+  },
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 1060,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "Anything else?",
+    "hi": "और कुछ?",
+    "gu": "બીજું કંઈ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 1400,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 1400,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e2",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  },
+  {
+   "id": "e3",
+   "from": "find",
+   "port": "found",
+   "to": "show"
+  },
+  {
+   "id": "e4",
+   "from": "find",
+   "port": "none",
+   "to": "none"
+  },
+  {
+   "id": "e5",
+   "from": "show",
+   "port": "next",
+   "to": "many"
+  },
+  {
+   "id": "e6",
+   "from": "many",
+   "port": "branch:more",
+   "to": "more_note"
+  },
+  {
+   "id": "e7",
+   "from": "many",
+   "port": "else",
+   "to": "again"
+  },
+  {
+   "id": "e8",
+   "from": "more_note",
+   "port": "next",
+   "to": "again"
+  },
+  {
+   "id": "e9",
+   "from": "none",
+   "port": "next",
+   "to": "again"
+  }
+ ]
+}

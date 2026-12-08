@@ -1,0 +1,7 @@
+# Windows batch files must keep CRLF line endings, or cmd mis-reads labels (goto / call :label)
+*.bat text eol=crlf
+
+# Never rewrite line endings inside binary files
+*.pdf binary
+*.png binary
+*.jpg binary

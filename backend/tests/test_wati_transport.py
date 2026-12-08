@@ -87,7 +87,7 @@ async def test_the_trilingual_apology_is_one_message(clean_sessions, live_wati):
         await send(UNKNOWN, "hi")
     assert text.call_count == 1
     sent = text.calls.last.request.url.params["messageText"]
-    assert "could not verify" in sent and "क्षमा" in sent and "માફ" in sent
+    assert "not on our customer list" in sent and "स्वागत" in sent and "સ્વાગત" in sent
 
 
 @pytest.mark.asyncio

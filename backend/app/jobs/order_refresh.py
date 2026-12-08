@@ -13,7 +13,7 @@ from ..adapters import get_source, map_rows
 from ..config import get_settings
 from ..db import session_scope
 from ..models import OrderCache, SyncRun, utcnow
-from ..services import alerts
+from ..services import alerts, auto_updates, backup, row_filter
 
 log = structlog.get_logger(__name__)
 _lock = asyncio.Lock()
@@ -29,7 +29,12 @@ class Preview:
     missing: list[str] = field(default_factory=list)
     total_raw: int = 0
     mapped: int = 0
+    skipped: int = 0
+    skipped_rows: list[dict] = field(default_factory=list)
     sample: list[dict] = field(default_factory=list)
+    row_filter: dict = field(default_factory=dict)
+    # per column: the different parts found and how many rows hold each (for the filter tick boxes)
+    column_choices: dict = field(default_factory=dict)
     error: str | None = None
     at: str = ""
 
@@ -40,6 +45,25 @@ class Preview:
 last_preview: Preview | None = None
 
 
+def _missing_text(missing: list[str], s) -> str:
+    return ("column(s) not found in the table: " + ", ".join(f"{m} -> '{s.orders_column_map.get(m)}'" for m in missing)
+            + " - pick the right column, or remove it if your table does not have one")
+
+
+def _filter(raw_rows: list[dict], s) -> row_filter.Filtered:
+    return row_filter.apply(raw_rows, s.orders_filter_column, s.orders_filter_values, s.orders_filter_mode)
+
+
+def _sample(row, s) -> dict:
+    """One row as the Test result shows it: the bot's columns that are matched, then the owner's own
+    under their labels."""
+    mapped = {k for k, v in (s.orders_column_map or {}).items() if v}
+    out = {k: v for k, v in asdict(row).items() if k != "extra" and k in mapped}
+    for col in s.orders_custom_columns or []:
+        out[col["label"]] = row.extra.get(col["key"]) or None
+    return out
+
+
 async def test_fetch(settings=None) -> Preview:
     """Fetch + map without writing anything. Used by the dashboard 'Test' buttons.
     Pass a draft settings object to try values that have not been saved yet."""
@@ -48,12 +72,18 @@ async def test_fetch(settings=None) -> Preview:
     src = get_source(s)
     try:
         fr = await src.fetch()
-        mr = map_rows(fr.raw_rows, s.orders_column_map)
-        sample = [asdict(r) for r in mr.rows[:5]]
-        p = Preview(ok=not mr.missing, source=fr.description, headers=mr.headers, resolved=mr.resolved, warnings=mr.warnings,
-                    missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows), sample=sample, at=utcnow().isoformat())
+        flt = _filter(fr.raw_rows, s)
+        mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
+        sample = [_sample(r, s) for r in mr.rows[:5]]
+        warnings = ([flt.note()] if flt.on and not flt.error else []) + mr.warnings
+        p = Preview(ok=not mr.missing and not flt.error, source=fr.description, headers=mr.headers, resolved=mr.resolved,
+                    warnings=warnings, missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows),
+                    skipped=mr.skipped, skipped_rows=mr.skipped_rows, sample=sample, row_filter=flt.to_dict(),
+                    column_choices=row_filter.choices(fr.raw_rows), at=utcnow().isoformat())
         if mr.missing:
-            p.error = "required column(s) not found: " + ", ".join(f"{m} -> '{s.orders_column_map.get(m)}'" for m in mr.missing)
+            p.error = _missing_text(mr.missing, s)
+        elif flt.error:
+            p.error = flt.error
     except Exception as e:  # noqa: BLE001
         p = Preview(ok=False, source=src.describe(), error=str(e), at=utcnow().isoformat())
     if settings is None:
@@ -69,29 +99,54 @@ async def run() -> SyncRun:
         run_row.source = src.describe()
         try:
             fr = await src.fetch()
-            mr = map_rows(fr.raw_rows, s.orders_column_map)
+            flt = _filter(fr.raw_rows, s)
+            if flt.error:
+                raise ValueError(flt.error)
+            mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
             run_row.raw_headers = json.dumps(mr.headers, ensure_ascii=False)
-            run_row.warnings = json.dumps(mr.warnings, ensure_ascii=False)
+            run_row.warnings = json.dumps(([flt.note()] if flt.on else []) + mr.warnings, ensure_ascii=False)
             run_row.total_rows = len(fr.raw_rows)
             run_row.accepted = len(mr.rows)
             run_row.rejected = mr.skipped
+            # which rows, not just how many: the same detail the customer import already keeps
+            run_row.rejected_rows = json.dumps(mr.skipped_rows, ensure_ascii=False)
             if mr.missing:
-                raise ValueError("required column(s) not found: " + ", ".join(f"{m} -> '{s.orders_column_map.get(m)}'" for m in mr.missing) + f". Headers seen: {mr.headers}")
+                raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
             if not mr.rows:
+                if flt.on and fr.raw_rows:
+                    raise ValueError(f"the row filter left no rows ({flt.note()}); keeping last good cache")
                 raise ValueError("source returned 0 usable rows; keeping last good cache")
             now = utcnow()
             async with session_scope() as db:
-                await db.execute(delete(OrderCache))
+                # the lines as they were, so auto-updates can tell what changed (None when switched off)
+                before = await auto_updates.snapshot(db)
+                await db.execute(delete(OrderCache).where(OrderCache.is_test.isnot(True)))  # test orders stay
                 db.add_all(
                     OrderCache(so_no=r.so_no, po_no=r.po_no, fg_item_code=r.fg_item_code,
                                fg_description=r.fg_description, customer_name=r.customer_name,
-                               connection_status=r.connection_status, real_status=r.real_status, fetched_at=now)
+                               customer_code=r.customer_code, connection_status=r.connection_status,
+                               real_status=r.real_status, extra=json.dumps(r.extra, ensure_ascii=False) if r.extra else None,
+                               fetched_at=now)
                     for r in mr.rows
                 )
                 run_row.ok = True
                 run_row.finished_at = utcnow()
                 db.add(run_row)
+            from ..services import db_backup  # off-site copy of the file, when it changed
+
+            await db_backup.save_import("orders", fr.raw, fr.suffix)
+            kept = backup.save("orders", fr.raw, fr.suffix)
+            if kept is not None:
+                run_row.backup_path = kept.path if kept.ok else None
+                warnings = json.loads(run_row.warnings or "[]")
+                warnings.append(kept.as_note())
+                run_row.warnings = json.dumps(warnings, ensure_ascii=False)
+                async with session_scope() as db:
+                    db.add(run_row)
+                if not kept.ok:
+                    await alerts.notify("Order data imported, but the backup was not saved", kept.error, level="warning", topic="backup")
             log.info("order_refresh_done", rows=len(mr.rows), source=fr.description)
+            await auto_updates.after_refresh(before)
         except Exception as e:  # noqa: BLE001
             run_row.ok = False
             run_row.error = str(e)
@@ -99,7 +154,7 @@ async def run() -> SyncRun:
             async with session_scope() as db:
                 db.add(run_row)
             log.error("order_refresh_failed", error=str(e))
-            await alerts.notify("Order refresh failed (last good cache kept)", str(e))
+            await alerts.notify("Order refresh failed (last good cache kept)", str(e), topic=None)  # emailed by services/recovery.py
         return run_row
 
 
@@ -115,7 +170,7 @@ async def check_stale() -> bool:
         return True
     stale = utcnow() - last > timedelta(minutes=s.orders_stale_minutes)
     if stale:
-        await alerts.notify("Orders cache is stale", f"last fetch {last.isoformat()} (> {s.orders_stale_minutes} min)", level="warning")
+        await alerts.notify("Orders cache is stale", f"last fetch {last.isoformat()} (> {s.orders_stale_minutes} min)", level="warning", topic="data_failure")
     return stale
 
 

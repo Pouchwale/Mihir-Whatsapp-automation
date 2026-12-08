@@ -39,10 +39,13 @@ async def reach(step: str, phone: str = MEHTA) -> None:
 
 # ---------------- verification ----------------
 @pytest.mark.asyncio
-async def test_unknown_number_is_refused_in_all_three_languages(clean_sessions):
+async def test_unknown_number_is_welcomed_in_all_three_languages(clean_sessions):
+    """A new number is told, kindly and in all three languages, that it is not on the list yet - not
+    "could not verify", which reads like a refusal to someone who may be a new buyer."""
     r = await send(UNKNOWN, "hi")
     assert r.outcome == "verify_failed" and r.options is None
-    for word in ("could not verify", "क्षमा", "માફ"):
+    assert "could not verify" not in r.reply_text
+    for word in ("not on our customer list", "स्वागत", "સ્વાગત"):
         assert word in r.reply_text
     assert "support@test" in r.reply_text
     assert await step_of(UNKNOWN) == "START"

@@ -6,7 +6,11 @@ Who answers a customer's message, in this order:
      ("menu", an SO number), they are let out rather than asked the same question again.
   2. A keyword, or a tap on a workflow's row in the order-status main menu, starts that workflow.
   3. A number that is not in the customer list starts the workflow set up for new numbers.
-  4. Everything else goes to the order-status bot, exactly as before.
+  4. Everything else starts the MAIN workflow, when one is live for this number: it answers
+     customers and new numbers alike, and "menu", "bye" or an order number typed in the middle of
+     a workflow start it again rather than the order-status bot.
+  5. With no main workflow, everything else goes to the order-status bot, exactly as before. With
+     one, the bot is only the backup for a workflow that fails.
 
 A published workflow answers only the test numbers in Settings until it is switched on for everyone.
 A chat a person has taken (services/handover.py) never gets this far: the bot stays quiet for it.
@@ -31,7 +35,8 @@ from sqlalchemy import func, select, update
 from ...config import get_settings
 from ...db import session_scope
 from ...models import MessageLog, NewCustomer, Session, Workflow, WorkflowRun, WorkflowVersion, utcnow
-from .. import alerts, handover, menus, replies
+from .. import alerts, bot_mode, handover, menus, replies
+from .. import team
 from .. import repeat
 from ..intent import Parsed, regex_parse
 from ..templates import button_phrases, norm_trigger, trigger_matches
@@ -54,6 +59,7 @@ MENU_LIST_BUTTON = {"en": "Choose", "hi": "चुनें", "gu": "પસંદ
 # What a customer can send to leave a workflow question they do not want to answer.
 _LEAVE_INTENTS = ("menu", "order_status", "bye", "change_language", "contact_us")
 NEW_NUMBER_TRIGGER = "a number not in the customer list"
+MAIN_TRIGGER = "every message (main workflow)"
 SIMILAR = 0.8  # how close a misspelt keyword must be ("samlpe kit" for "sample kit")
 # What the order-status bot does with a word, for a warning an owner can act on.
 _INTENT_WORDS = {"greeting": "greeting", "menu": "main menu", "order_status": "order lookup",
@@ -176,7 +182,7 @@ class Handled:
 
     key: str
     messages: list[engine.Message] = field(default_factory=list)
-    code: str = "workflow"  # workflow | workflow_wait
+    code: str = "workflow"  # workflow | workflow_wait | workflow_quiet (a "thanks" after the goodbye)
 
 
 class _Conv:
@@ -196,7 +202,10 @@ class _Conv:
         return await data_lookup.find(self.db, self.phone, str(rule.get("source") or ""), value)
 
     async def rows(self, spec: dict, state) -> list[dict] | None:
-        """What a Find-in-your-data step asked for - this customer's own orders, nobody else's."""
+        """What a Find-in-your-data step asked for - this customer's own orders, nobody else's. Also
+        the facilities a facility menu shows this customer."""
+        if spec.get("source") == schema.FACILITIES_SOURCE:
+            return await facility_entries(self.phone, state, self.db)
         return await data_lookup.find_rows(self.db, self.phone, spec)
 
     async def matcher(self, question: str, choices: list[tuple[str, str]], said: str) -> str | None:
@@ -226,8 +235,13 @@ class _Conv:
         or marking it solved, brings the bot back."""
         d = action.detail
         if action.kind == "assign" and d.get("to") in ("operator", "team"):
-            who = d.get("email") if d.get("to") == "operator" else ", ".join(d.get("teams") or [])
-            await handover.start(self.db, self.phone, str(who or ""), f"workflow “{wf.title}”")
+            teams = [str(t) for t in (d.get("teams") or [])]
+            who = str(d.get("email") or "") if d.get("to") == "operator" else ", ".join(teams)
+            # WATI knows an email or a team name; Live sessions should say who that is. When the
+            # address matches somebody on your team list, the chat is recorded under their name.
+            member = await team.find(self.db, email=str(d.get("email") or ""), wati_team=teams[0] if teams else "")
+            await handover.start(self.db, self.phone, member.name if member else who,
+                                 f"workflow “{wf.title}”", member.id if member else None)
             self.handed_over = True
         elif (action.kind == "assign" and d.get("to") == "bot") or (
                 action.kind == "chat_status" and d.get("status") == "solved"):
@@ -249,7 +263,7 @@ async def _stop_repeating(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow, langu
     _finish(run, "the same answer over and over")
     repeat.clear(conv.session)
     text = replies.build("too_many_repeats", replies.ReplyContext(
-        support=get_settings().support_contact, customer_name=conv.system.get("sys.customer_name", "")), language)
+        support=get_settings().support_contact, customer_name=conv.system.get("customer_name", "")), language)
     await conv.say(engine.Message(text=text), wf.key)
     if repeat.hand_to_person():
         await handover.start(conv.db, conv.phone, "", f"going round in circles in “{wf.title}”")
@@ -263,11 +277,23 @@ def step_label(key: str) -> str:
     return f"WF:{key}"[:20]
 
 
-async def handle(db, session: Session, phone: str, text: str | None, payload: dict | None = None) -> Handled | None:
-    """Let a live workflow answer this message. None means it is the order-status bot's."""
+# A workflow broke and the order-status bot is switched off: one honest line instead of silence.
+FAILED_TEXT = {
+    "en": "Sorry, something went wrong on our side. Please type *menu* to start again - our team will also reply here.",
+    "hi": "माफ़ कीजिए, हमारी तरफ़ कुछ गड़बड़ हो गई। फिर से शुरू करने के लिए *menu* लिखें - हमारी टीम भी यहीं जवाब देगी।",
+    "gu": "માફ કરશો, અમારી બાજુ કંઈક ખોટું થયું. ફરી શરૂ કરવા *menu* લખો - અમારી ટીમ પણ અહીં જવાબ આપશે.",
+}
+
+
+async def handle(db, session: Session, phone: str, text: str | None, payload: dict | None = None, *,
+                 bot_on: bool = True) -> Handled | None:
+    """Let a live workflow answer this message. None means it is the order-status bot's.
+
+    `bot_on` False: the order-status bot is switched off, so workflows answer everything they can -
+    a voice note or an empty message opens the main workflow, and a failure gets one short line."""
     said = (text or "").strip()
     media = media_of(payload)
-    if (not said and not media) or not phone:
+    if not phone or (not said and not media and bot_on):
         return None
     conv: _Conv | None = None
     run: WorkflowRun | None = None
@@ -279,22 +305,47 @@ async def handle(db, session: Session, phone: str, text: str | None, payload: di
                 _finish(run, "switched off")
             return None
         customer = await find_customer(db, phone)
-        conv = _Conv(db, session, phone, _system(customer, payload, phone), known=customer is not None)
+        signed_up = customer is None and await db.get(NewCustomer, phone) is not None
+        conv = _Conv(db, session, phone, _system(customer, payload, phone, session, signed_up=signed_up),
+                     known=customer is not None)
         conv.media = media
+        if not said and not bot_on and not (media and run is not None and run.status != "done"):
+            # nothing to read (a voice note we cannot hear, a sticker) and no bot to fall back on:
+            # the main workflow's menu, so the customer always has something to tap
+            main = main_of(live, phone)
+            if main is None:
+                return None
+            if run is not None and run.status != "done":
+                _finish(run, f"started {main.key} again")
+            return await _start(conv, run, main, MAIN_TRIGGER, conv.session.language)
         return await _route(conv, run, live, said, known=customer is not None)
     except Exception as e:  # noqa: BLE001 - a broken workflow must never leave a customer unanswered
         log.error("workflow_failed", phone=phone, error=str(e), tb=traceback.format_exc())
-        await alerts.notify_throttled("workflow_failed", "A workflow failed - the order-status bot answered instead",
+        await alerts.notify_throttled("workflow_failed", "A workflow failed - the order-status bot answered instead"
+                                      if bot_on else "A workflow failed - the customer was asked to type menu",
                                       f"phone={phone}\n{e}", level="warning")
         stuck = (conv.run if conv else None) or run
         if stuck is not None:
             _finish(stuck, "error")
-        return None
+        if bot_on:
+            return None
+        lang = session.language if session.language in LANGS else "en"
+        msg = FAILED_TEXT[lang]
+        try:
+            await wati.send_text(phone, msg)
+            db.add(MessageLog(phone_e164=phone, direction="out", msg_type="text", text=msg, outcome="workflow_failed"))
+        except Exception as e2:  # noqa: BLE001
+            log.warning("workflow_failed_note_not_sent", phone=phone, error=str(e2))
+        return Handled(stuck.workflow_key if stuck is not None else "", [engine.Message(text=msg)], code="workflow_failed")
 
 
 async def _route(conv: _Conv, run: WorkflowRun | None, live: list[LiveWorkflow], said: str, *,
                  known: bool) -> Handled | None:
     phone = conv.phone
+    if main_of(live, phone) is not None and regex_parse(said).intent == "change_language":
+        # the main workflow skips its language question once one was picked: "change language" asks again
+        conv.session.lang_chosen = False
+        conv.system["language_chosen"] = "no"
     if run is not None and run.status in ("active", "waiting", "running"):
         wf = next((w for w in live if w.key == run.workflow_key), None)
         if wf is None or not wf.reaches(phone):
@@ -326,6 +377,12 @@ async def _route(conv: _Conv, run: WorkflowRun | None, live: list[LiveWorkflow],
                     _finish(run, f"switched to {other.key}")
                     return await _start(conv, run, other, how, conv.session.language)
                 if _wants_out(said, conv.session.step):
+                    main = main_of(live, phone)
+                    if main is not None and regex_parse(said).intent == "bye":
+                        return await _goodbye(conv, run, main, state.language)
+                    if main is not None:  # "menu", an order number: back to the start of the main workflow
+                        _finish(run, f"started {main.key} again")
+                        return await _start(conv, run, main, MAIN_TRIGGER, conv.session.language)
                     _finish(run, "left for the order-status bot")
                     return None
                 return await _advance(conv, run, wf, graph, state, said)  # asks again, or gives up
@@ -337,8 +394,65 @@ async def _route(conv: _Conv, run: WorkflowRun | None, live: list[LiveWorkflow],
                    and not _just_finished(run, w.key)), None)
         how = NEW_NUMBER_TRIGGER
     if wf is None:
+        wf, how = main_of(live, phone), MAIN_TRIGGER
+        if wf is not None and run is not None and _just_finished(run, run.last_key or "")                 and regex_parse(said).intent == "bye":
+            # "thanks" / "ok bye" right after a workflow said goodbye - the main one or a facility it
+            # opened: nothing to answer, and starting the main workflow again would greet them all over
+            log.info("workflow_thanks_after_end", phone=phone, workflow=wf.key)
+            return Handled(wf.key, [], code="workflow_quiet")
+    if wf is None:
         return None
     return await _start(conv, run, wf, how, conv.session.language)
+
+
+async def _goodbye(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow, language: str) -> Handled:
+    """"Bye" in the middle of the main workflow: say goodbye and stop, rather than start it again."""
+    _finish(run, "said goodbye")
+    text = replies.build("bye", replies.ReplyContext(customer_name=conv.system.get("customer_name", "")), language)
+    await conv.say(engine.Message(text=text), wf.key)
+    return Handled(wf.key, conv.sent)
+
+
+async def facility_entries(phone: str, state, db=None, *, preview: bool = False) -> list[dict]:
+    """The facilities a facility menu shows this customer, in the Workflows list's order: every live
+    workflow with "Show in the main menu" on that reaches this number (switched on for everyone, or
+    published and this is a test number - `preview` shows every published one, for the test chat),
+    and is meant for them - customers, new numbers, or both."""
+    verified = str((getattr(state, "vars", None) or {}).get("sys.verified") or "") == "yes"
+    out: list[dict] = []
+    for wf in await registry.live(db):
+        menu = wf.triggers["menu"]
+        if not menu["enabled"] or wf.triggers["main"] or not (preview or wf.reaches(phone)):
+            continue
+        if (menu["audience"] == "customers" and not verified) or (menu["audience"] == "new" and verified):
+            continue
+        out.append({"key": wf.key, "group": menu["group"], "label": menu["label"],
+                    "description": menu["description"]})
+    return out
+
+
+def facility_menu_preview(live: list[LiveWorkflow]) -> dict[str, list[dict]]:
+    """What the main workflow's facility menu shows at the top, for customers and for new numbers -
+    only facilities switched on for everyone. Each row with the facilities a group opens."""
+    out: dict[str, list[dict]] = {}
+    for who in ("customers", "new"):
+        entries = [w.triggers["menu"] | {"key": w.key} for w in live
+                   if w.for_everyone and not w.triggers["main"] and w.triggers["menu"]["enabled"]
+                   and w.triggers["menu"]["audience"] in (who, "both")]
+        rows = [{"title": text_of(e["label"], "en"), "items": []} for e in entries if not e["group"]]
+        for g, label in schema.FACILITY_GROUPS.items():
+            inside = [text_of(e["label"], "en") for e in entries if e["group"] == g]
+            if len(inside) == 1:
+                rows.append({"title": inside[0], "items": []})
+            elif inside:
+                rows.append({"title": label["en"], "items": inside})
+        out[who] = rows
+    return out
+
+
+def main_of(live: list[LiveWorkflow], phone: str) -> LiveWorkflow | None:
+    """The main workflow this number meets - the highest in the list, if two are marked main."""
+    return next((w for w in live if w.triggers["main"] and w.reaches(phone)), None)
 
 
 def match_trigger(live: list[LiveWorkflow], said: str, phone: str, exclude: str = "") -> tuple[LiveWorkflow | None, str]:
@@ -407,9 +521,13 @@ async def _resume(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow) -> None:
 async def _after(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow, turn: engine.Turn, jumps: int = 0) -> None:
     """Record where the conversation got to, and follow a hand-off."""
     run.state = json.dumps(turn.state.to_dict(), ensure_ascii=False)
-    _language_back(conv.session, turn.state.language)
+    _language_back(conv.session, turn.state)
     finished = turn.stopped in ("end", "no_route", "jump", "handed_over")
-    if finished and run.trigger == NEW_NUMBER_TRIGGER and not conv.known:
+    for_new = wf.triggers["main"] or (wf.triggers["menu"]["enabled"] and wf.triggers["menu"]["audience"] == "new")
+    if finished and not conv.known and (run.trigger == NEW_NUMBER_TRIGGER or (
+            for_new and _typed_something(wf.graph, turn.state))):
+        # the main workflow lists a new number only once they typed their details, not for a "hi"
+        # or a tapped button
         await _remember_new_customer(conv, wf, turn.state)
     if conv.handed_over or turn.stopped == "handed_over":
         # A person has the chat: nothing more from the bot - no hand-off, no Wait step carrying on.
@@ -428,6 +546,11 @@ async def _after(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow, turn: engine.T
                 await _start(conv, run, nxt, f"from {wf.title}", turn.state.language, carry, jumps + 1)
                 return
             log.warning("workflow_jump_target_not_live", workflow=wf.key, target=target)
+        main = main_of(await registry.live(conv.db), conv.phone)
+        if main is not None and main.key != wf.key and jumps < MAX_JUMPS:
+            # with a main workflow live, "the order-status menu" means the main workflow's start
+            await _start(conv, run, main, MAIN_TRIGGER, turn.state.language, carry, jumps + 1)
+            return
         # The order-status bot picks the conversation up - also the safe landing for a hand-off
         # to a workflow that is switched off, so nobody is dropped mid-conversation.
         await _order_status_menu(conv, turn.state.language)
@@ -438,10 +561,21 @@ async def _after(conv: _Conv, run: WorkflowRun, wf: LiveWorkflow, turn: engine.T
     run.status = "active"
 
 
+def _answers(state: engine.RunState) -> dict[str, str]:
+    return {k: v for k, v in state.vars.items() if not k.startswith("sys.") and str(v).strip()}
+
+
+def _typed_something(graph: schema.Graph, state: engine.RunState) -> bool:
+    """An answer that is not one of the workflow's buttons: a name, a requirement, ..."""
+    buttons = {str(o.get("value")) for n in graph.nodes.values() if n.get("type") == "question"
+               for o in ((n.get("input") or {}).get("options") or []) if isinstance(o, dict)}
+    return any(v not in buttons for v in _answers(state).values())
+
+
 async def _remember_new_customer(conv: _Conv, wf: LiveWorkflow, state: engine.RunState) -> None:
     """A new number finished the new-numbers workflow: keep what they told us on the New customers
     list, so the team can follow up and the bot does not greet them as a stranger again."""
-    answers = {k: v for k, v in state.vars.items() if not k.startswith("sys.") and str(v).strip()}
+    answers = _answers(state)
     row = await conv.db.get(NewCustomer, conv.phone)
     if row is None:
         row = NewCustomer(phone_e164=conv.phone)
@@ -461,6 +595,11 @@ def _finish(run: WorkflowRun, why: str, at: datetime | None = None) -> None:
 async def _order_status_menu(conv: _Conv, language: str) -> None:
     """Hand the conversation to the order-status bot at its main menu."""
     from ..state_machine import step  # lazy: the order-status bot must never depend on workflows
+
+    if not bot_mode.bot_answers(conv.phone):
+        # the order-status bot is switched off: the workflow's last message stands on its own
+        log.info("order_status_menu_skipped_bot_off", phone=conv.phone)
+        return
 
     s = conv.session
     lang = language if language in LANGS else None
@@ -491,7 +630,7 @@ async def main_menu(options: menus.Options | None, lang: str, phone: str, db=Non
     seen = {norm_trigger(o.title) for o in rows}
     for wf in live:
         menu = wf.triggers["menu"]
-        if not menu["enabled"] or not wf.reaches(phone):
+        if not menu["enabled"] or not wf.reaches(phone) or menu["audience"] == "new":
             continue
         title = text_of(menu["label"], lang).strip()
         n = norm_trigger(title)
@@ -660,12 +799,15 @@ async def overview() -> dict:
             "key": w.key, "title": w.title, "version": w.version, "priority": w.priority,
             "for_everyone": w.for_everyone, "keywords": w.triggers["keywords"],
             "menu_label": w.triggers["menu"]["label"]["en"] if w.triggers["menu"]["enabled"] else "",
-            "unknown_customer": w.triggers["unknown_customer"], "idle_minutes": w.idle_minutes,
+            "menu_group": w.triggers["menu"]["group"], "menu_audience": w.triggers["menu"]["audience"],
+            "unknown_customer": w.triggers["unknown_customer"], "main": w.triggers["main"], "idle_minutes": w.idle_minutes,
             "jumps_to": sorted(j for j in w.jumps_to if j and j != w.key),
             "reached_from": [o.key for o in live if w.key in o.jumps_to and o.key != w.key],
             "active": counts.get(w.key, 0)} for w in live],
         "main_menu": menu,
+        "facility_menu": facility_menu_preview(live),
         "new_numbers": next((w.key for w in live if w.triggers["unknown_customer"] and w.for_everyone), None),
+        "main": next((w.key for w in live if w.triggers["main"] and w.for_everyone), None),
         "test_numbers": sorted(test_numbers()),
         "conflicts": _conflicts(live),
     }
@@ -688,6 +830,10 @@ def _conflicts(live: list[LiveWorkflow]) -> list[str]:
     if len(greeters) > 1:
         out.append(f"{len(greeters)} live workflows greet new numbers; only “{greeters[0].title}” does, because it "
                    "is highest in the list.")
+    mains = [w for w in live if w.triggers["main"]]
+    if len(mains) > 1:
+        out.append(f"{len(mains)} live workflows are marked main; only “{mains[0].title}” answers, because it is "
+                   "highest in the list.")
     return out
 
 
@@ -741,8 +887,9 @@ async def check_routing(doc: dict, key: str = "", db=None) -> list[Issue]:
                 issues.append(Issue("fail", f'The main-menu button "{label}" is {len(label)} characters; WhatsApp '
                                             f"allows {menus.ROW_TITLE_MAX} in a menu row.", None, where))
             if n in main_titles:
-                issues.append(Issue("fail", f'"{label}" is already a button in the order-status main menu. Pick a '
-                                            "different label.", None, where))
+                # fine in the main workflow's facility menu; in the bot's own menu the bot's button stays
+                issues.append(Issue("warn", f'"{label}" is also a button of the order-status bot. While no main '
+                                            "workflow is live, tapping it there starts this workflow.", None, where))
                 continue
             for w in others:
                 other_menu = w.triggers["menu"]
@@ -752,12 +899,29 @@ async def check_routing(doc: dict, key: str = "", db=None) -> list[Issue]:
                 elif _claims(w, n):
                     issues.append(Issue("warn", f'"{label}" is also a keyword of “{w.title}”. Whichever is higher in '
                                                 "the Workflows list answers the tap.", None, where))
-        base = len((menus.buttons_for("main_menu", "en") or menus.Options(kind="buttons")).items)
-        rows = base + 1 + sum(1 for w in others if w.triggers["menu"]["enabled"])
-        if rows > menus.LIST_ROWS_MAX:
-            issues.append(Issue("warn", f"The main menu can show {menus.LIST_ROWS_MAX} rows; with this one there "
-                                        f"would be {rows}, so the lowest in the Workflows list are left out.", None, where))
+        for lg, text in menu["description"].items():
+            if len(text) > menus.ROW_DESC_MAX:
+                issues.append(Issue("fail", f"The {lg.upper()} menu description is {len(text)} characters; WhatsApp "
+                                            f"allows {menus.ROW_DESC_MAX}.", None, where))
+        # the facility menu: ungrouped rows and groups share one list of 10 (one row kept for the
+        # owner's own, like Change language); a group's sub-menu keeps one row for Back
+        shown = [w.triggers["menu"] for w in others if w.triggers["menu"]["enabled"]] + [menu]
+        top = sum(1 for m in shown if not m["group"]) + len({m["group"] for m in shown if m["group"]})
+        if top > menus.LIST_ROWS_MAX - 1:
+            issues.append(Issue("warn", f"The main menu would need {top} rows plus Change language; WhatsApp shows "
+                                        f"{menus.LIST_ROWS_MAX}, so the lowest in the Workflows list are left out. "
+                                        "Put some in a group.", None, where))
+        if menu["group"]:
+            inside = sum(1 for m in shown if m["group"] == menu["group"])
+            if inside > menus.LIST_ROWS_MAX - 1:
+                issues.append(Issue("warn", f"The group has {inside} facilities; its menu shows "
+                                            f"{menus.LIST_ROWS_MAX - 1} and Back.", None, where))
 
+    if t["main"]:
+        for w in others:
+            if w.triggers["main"]:
+                issues.append(Issue("warn", f"“{w.title}” is also marked as the main workflow. Only the one higher in "
+                                            "the Workflows list answers.", None, where))
     if t["unknown_customer"]:
         for w in others:
             if w.triggers["unknown_customer"]:
@@ -780,7 +944,7 @@ async def check_routing(doc: dict, key: str = "", db=None) -> list[Issue]:
                                 str(node.get("id") or "") or None))
 
     reached = bool(key) and any(key in w.jumps_to for w in others)
-    if not (t["keywords"] or menu["enabled"] or t["unknown_customer"] or reached):
+    if not (t["keywords"] or menu["enabled"] or t["unknown_customer"] or t["main"] or reached):
         issues.append(Issue("warn", "Nothing starts this workflow yet - no keyword, no main-menu button, and no other "
                                     "live workflow hands over to it. Set how it starts in Start settings.", None, where))
 
@@ -826,11 +990,19 @@ async def _workflow_keys(db=None) -> dict[str, dict]:
 
 
 # ---------------- small helpers ----------------
-def _system(customer, payload: dict | None, phone: str) -> dict[str, str]:
+def _system(customer, payload: dict | None, phone: str, session: Session | None = None, *,
+            signed_up: bool = False) -> dict[str, str]:
     """What a workflow knows about who it is talking to. A number not in the customer list gets
-    the name they chose on WhatsApp, which WATI sends with every message."""
+    the name they chose on WhatsApp, which WATI sends with every message. {sys.language_chosen} is
+    "yes" once they picked a language in this conversation, so a workflow can skip asking again;
+    {sys.signed_up} is "yes" for a new number that already left its details (the New customers list)."""
     name = customer.customer_name if customer else str((payload or {}).get("senderName") or "").strip()
-    return {"customer_name": name, "phone": phone, "verified": "yes" if customer else "no", **schema.clock_vars()}
+    out = {"customer_name": name, "phone": phone, "verified": "yes" if customer else "no",
+           "support": get_settings().support_contact or "", **schema.clock_vars()}
+    if session is not None:  # a message just came in; a Wait step resuming keeps what the run knew
+        out["language_chosen"] = "yes" if session.lang_chosen and session.language in LANGS else "no"
+        out["signed_up"] = "yes" if signed_up else "no"
+    return out
 
 
 _MEDIA_KINDS = {"image": "image", "document": "document", "video": "video", "sticker": "image"}
@@ -867,9 +1039,11 @@ def media_of(payload: dict | None) -> dict | None:
     return None
 
 
-def _language_back(session: Session, language: str) -> None:
-    """A language chosen inside a workflow carries on into the order-status bot."""
-    if language in LANGS and language != session.language:
+def _language_back(session: Session, state: engine.RunState) -> None:
+    """A language chosen inside a workflow carries on: into the order-status bot, and into the next
+    workflow run, which can then skip the language question ({sys.language_chosen})."""
+    language = state.language
+    if language in LANGS and (language != session.language or state.vars.get("sys.language_chosen") == "yes"):
         session.language = language
         session.lang_chosen = True
 

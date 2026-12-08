@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, type WaCatalogue } from "../api";
+import { TemplateBubble, TemplateSelect, TemplateValues } from "../waTemplateParts";
 import {
   AI_FAQ_MAX, BUILTIN_ORDER_STATUS, CHAT_STATUSES, DATA_FIELDS, DATA_LIST_LINE, DATA_ROWS_MAX, DataFieldsInfo,
-  WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
+  TeamMember, WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
 } from "./types";
 
 export type Set = (p: Partial<WfNode>) => void;
@@ -93,8 +94,24 @@ export function TagsPanel({ node, set }: { node: WfNode; set: Set }) {
   );
 }
 
+/** Your team list, so an Assign step can point at somebody you have already written down rather
+ *  than a retyped email. Loaded once per page; an empty list just means nothing is offered. */
+let cachedTeam: TeamMember[] | null = null;
+
+function useTeam(): TeamMember[] {
+  const [got, setGot] = useState<TeamMember[]>(cachedTeam ?? []);
+  useEffect(() => {
+    if (cachedTeam) return;
+    api.team().then((t) => { cachedTeam = t; setGot(t); }).catch(() => setGot([]));
+  }, []);
+  return got;
+}
+
 export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
   const to = node.to ?? "team";
+  const team = useTeam().filter((m) => m.active);
+  const emails = team.filter((m) => m.wati_email);
+  const teams = team.filter((m) => m.wati_team);
   return (
     <div className="space-y-2">
       <label className="block space-y-1">
@@ -108,15 +125,38 @@ export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
       {to === "operator" && (
         <label className="block space-y-1">
           <span className="text-xs font-medium text-slate-600">Their WATI email address</span>
-          <input className="input w-full font-mono" value={node.email ?? ""} placeholder="sales@yourcompany.com"
-            onChange={(e) => set({ email: e.target.value })} />
+          <input className="input w-full font-mono" list="team-emails" value={node.email ?? ""}
+            placeholder="sales@yourcompany.com" onChange={(e) => set({ email: e.target.value })} />
+          <datalist id="team-emails">
+            {emails.map((m) => <option key={m.id} value={m.wati_email}>{m.name}</option>)}
+          </datalist>
+          {emails.length > 0 && (
+            <span className="block text-[11px] text-slate-500">
+              On your team:{" "}
+              {emails.map((m) => (
+                <button key={m.id} type="button" className="text-brand-700 hover:underline mr-1.5"
+                  onClick={() => set({ email: m.wati_email })}>{m.name}</button>
+              ))}
+            </span>
+          )}
         </label>
       )}
       {to === "team" && (
         <div className="space-y-1">
           <span className="text-xs font-medium text-slate-600">Team name, exactly as in WATI</span>
-          <StringList values={node.teams ?? []} onChange={(teams) => set({ teams })}
+          <StringList values={node.teams ?? []} onChange={(next) => set({ teams: next })}
             placeholder="e.g. Sales" addLabel="+ Add a team" />
+          {teams.length > 0 && (
+            <span className="block text-[11px] text-slate-500">
+              On your team:{" "}
+              {teams.map((m) => (
+                <button key={m.id} type="button" className="text-brand-700 hover:underline mr-1.5"
+                  onClick={() => set({ teams: [...new Set([...(node.teams ?? []), m.wati_team])] })}>
+                  {m.wati_team}
+                </button>
+              ))}
+            </span>
+          )}
         </div>
       )}
       {to !== "bot" && (
@@ -129,7 +169,8 @@ export function AssignPanel({ node, set }: { node: WfNode; set: Set }) {
       <div className="text-[11px] text-slate-500">
         WATI identifies a person by email and a team by name, and gives no way to list either — so
         these are typed and spelling matters. Assigning is a WATI Pro/Business feature; on a lower
-        plan the chat still lands in WATI&apos;s Unassigned queue.
+        plan the chat still lands in WATI&apos;s Unassigned queue. When the address matches somebody
+        on <b>Your team</b> in Live sessions, the chat is shown there under their name.
       </div>
     </div>
   );
@@ -160,21 +201,58 @@ export function SubscribePanel({ node, set }: { node: WfNode; set: Set }) {
   );
 }
 
-export function TemplatePanel({ node, set }: { node: WfNode; set: Set }) {
-  const params = Object.entries(node.params ?? {}) as [string, string][];
+export function TemplatePanel({ node, doc, set }: { node: WfNode; doc: WorkflowDoc; set: Set }) {
+  const [cat, setCat] = useState<WaCatalogue | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const load = (refresh = false) => {
+    setErr(null);
+    api.waApproved(refresh).then(setCat).catch((e) => setErr((e as Error).message));
+  };
+  useEffect(() => load(), []);
+  const templates = cat?.templates ?? [];
+  const tpl = templates.find((t) => t.name === node.template_name) ?? null;
+  const params = node.params ?? {};
+  const fields = [...variablesIn(doc), "sys.customer_name"].map((v) => ({ key: v, label: v.replace(/^sys\./, "") }));
+  const extra = Object.entries(params).filter(([k]) => tpl && !tpl.variables.includes(k));
   return (
-    <div className="space-y-2">
-      <label className="block space-y-1">
-        <span className="text-xs font-medium text-slate-600">Approved template name</span>
-        <input className="input w-full font-mono" value={node.template_name ?? ""} placeholder="order_ready"
-          onChange={(e) => set({ template_name: e.target.value })} />
+    <div className="space-y-3">
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-600">Approved template</span>
+          <button className="text-[11px] underline" onClick={() => load(true)}>Refresh from WATI</button>
+        </div>
+        <TemplateSelect templates={templates} value={node.template_name ?? ""}
+          onChange={(t) => set({ template_name: t?.name ?? "",
+            params: t ? Object.fromEntries(t.variables.map((v) => [v, params[v] ?? ""])) : {} })} />
         <span className="text-[11px] text-slate-500">
-          The name from the WhatsApp templates page. Meta has to have approved it first.
+          Templates are made and approved in WATI; only approved ones are listed.
         </span>
-      </label>
-      <span className="text-xs font-medium text-slate-600">Values to fill in</span>
-      <PairList pairs={params} keyPlaceholder="name" valuePlaceholder="{company}" addLabel="+ Add a value"
-        onChange={(next) => set({ params: Object.fromEntries(next.filter(([k]) => k)) })} />
+        {cat?.simulated && <div className="text-[11px] text-amber-700">{cat.detail}</div>}
+        {cat && !cat.ok && <div className="text-[11px] text-rose-700">WATI did not list the templates: {cat.detail}</div>}
+        {err && <div className="text-[11px] text-rose-700">{err}</div>}
+      </div>
+      {tpl ? (
+        <>
+          <TemplateValues tpl={tpl} params={params} fields={fields}
+            hint="Type a value, or click a chip to use something the customer answered earlier."
+            onChange={(p) => set({ params: p })} />
+          <TemplateBubble tpl={tpl} params={params} />
+          {extra.length > 0 && (
+            <div className="text-[11px] text-amber-700">
+              Not in this template any more, ignored: {extra.map(([k]) => `{{${k}}}`).join(", ")}.
+              <button className="underline ml-1" onClick={() => set({ params: Object.fromEntries(Object.entries(params).filter(([k]) => tpl.variables.includes(k))) })}>Remove</button>
+            </div>
+          )}
+        </>
+      ) : node.template_name ? (
+        <div className="space-y-1">
+          <div className="text-[11px] text-rose-700">
+            “{node.template_name}” is not an approved template in WATI right now. Choose another, or refresh.
+          </div>
+          <PairList pairs={Object.entries(params) as [string, string][]} keyPlaceholder="name" valuePlaceholder="{company}" addLabel="+ Add a value"
+            onChange={(next) => set({ params: Object.fromEntries(next.filter(([k]) => k)) })} />
+        </div>
+      ) : null}
     </div>
   );
 }

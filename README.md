@@ -44,11 +44,26 @@ data never leave the server, and there is a test that proves it.
   Excel or HTML), and the customer master from a folder, a network share, Dropbox or an HTTPS link.
 - **Operational tooling**: a go-live readiness check, a diagnostics view of both message directions, a
   command-line health check, scheduled imports, alerting and backups.
+- **Version 2**: personal accounts (owner / admin with a one-time code, employees with ID + password),
+  an Employee inbox, a tamper-evident activity log, per-address alert emails, automatic retry of failed
+  imports, live WhatsApp status, a password-protected bot Live / Offline switch with test numbers, and
+  daily Google Drive backups. **Read [docs/v2-go-live.md](docs/v2-go-live.md) before deploying it.**
 
 ## 2. Quick start
 
 Runs locally with no WATI account and no production data — WhatsApp is simulated and sample data is
 loaded automatically.
+
+**Easiest on Windows: double-click `run.bat`.** It finds Python 3.12, builds and repairs `backend\.venv`,
+installs the libraries (again whenever `requirements.txt` changes), creates `backend\.env` if missing,
+picks a free port if 8000 is taken, and opens the dashboard when the server is ready. It listens on this
+computer only. Options: `run.bat --dev` (auto-reload), `--build` (rebuild the dashboard), `--port 8080`,
+`--lan` (let other computers on your network open it). Close the window to stop it.
+
+Another PC, or opening it from other computers by IP address: **[docs/run-on-another-pc.md](docs/run-on-another-pc.md)**
+(`export_for_new_pc.bat` packs your settings and data; `run_lan.bat` opens it to your local network).
+
+By hand:
 
 ```powershell
 cd backend

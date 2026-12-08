@@ -325,7 +325,19 @@ def _check_question(nid: str, node: dict, issues: list[Issue], wired: set | None
         return
 
     options = [o for o in (spec.get("options") or []) if isinstance(o, dict)]
-    if not options:
+    if kind == "facilities":
+        # The rows come from the live facility workflows; the owner's own rows are optional, but they
+        # share the 10-row list with the groups, and may not look like the menu's own.
+        if len(options) > 3:
+            issues.append(Issue("fail", f"{_name(node, nid)} has {len(options)} rows of its own. Keep it to 3 or "
+                                        "fewer - the groups and facilities need the rest of WhatsApp's 10 rows.", nid))
+        for o in options:
+            if str(o.get("value") or "").startswith("@"):
+                issues.append(Issue("fail", f"A row id in {_name(node, nid)} starts with @, which the menu keeps "
+                                            "for its own rows. Rename it.", nid))
+        if not options:
+            return
+    elif not options:
         issues.append(Issue("fail", f"{_name(node, nid)} offers no choices.", nid))
         return
     cap = menus.BUTTONS_MAX if kind == "buttons" else menus.LIST_ROWS_MAX

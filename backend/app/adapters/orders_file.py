@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 
-from .orders_base import FetchResult
-from .parsers import detect_format, parse
+from .orders_base import FetchResult, matched_columns
+from .parsers import detect_format, parse_explained
 
 
 class FileSource:
@@ -20,5 +20,6 @@ class FileSource:
         fmt = self.settings.orders_format
         if fmt == "auto":
             fmt = detect_format(None, self.path.name, body)
-        rows = await asyncio.to_thread(parse, body, fmt, self.settings.orders_sheet or None)
-        return FetchResult(rows, f"{self.describe()} ({fmt})")
+        rows = await asyncio.to_thread(parse_explained, body, fmt, self.settings.orders_sheet or None,
+                                       self.settings.orders_format == "auto", None, matched_columns(self.settings))
+        return FetchResult(rows, f"{self.describe()} ({fmt})", raw=body, suffix=self.path.suffix or fmt)

@@ -20,10 +20,10 @@ export default function Settings() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Settings</h1>
+      <h1 className="page-title">Settings</h1>
       <ConversationCard />
       <AiCard />
-      <h2 className="text-lg font-semibold pt-2">Orders source</h2>
+      <h2 className="font-display font-black uppercase text-xl leading-none pt-3">Orders source</h2>
       <p className="text-sm text-slate-500">All values come from the backend <code>.env</code>. Change them there and restart. Use "Test fetch" to verify the endpoint, API key and column map without touching the cache.</p>
       <ErrorBox msg={error} />
       {data && (
@@ -100,6 +100,7 @@ function ConversationCard() {
   const [handoverHours, setHandoverHours] = useState<number>(24);
   const [repeatLimit, setRepeatLimit] = useState<number>(3);
   const [repeatAction, setRepeatAction] = useState("end");
+  const [offlineReply, setOfflineReply] = useState("send");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -114,6 +115,7 @@ function ConversationCard() {
     setHandoverHours(Number(data.fields.agent_handover_hours?.value ?? 24));
     setRepeatLimit(Number(data.fields.repeat_limit?.value ?? 3));
     setRepeatAction(String(data.fields.repeat_action?.value ?? "end"));
+    setOfflineReply(String(data.fields.offline_reply?.value ?? "send"));
   }, [data]);
 
   const saved = data ? {
@@ -123,10 +125,11 @@ function ConversationCard() {
     handoverHours: Number(data.fields.agent_handover_hours?.value ?? 24),
     repeatLimit: Number(data.fields.repeat_limit?.value ?? 3),
     repeatAction: String(data.fields.repeat_action?.value ?? "end"),
+    offlineReply: String(data.fields.offline_reply?.value ?? "send"),
   } : null;
   const dirty = !!saved && (saved.timeout !== timeout || saved.style !== style || saved.channel !== channel || saved.waba !== waba
     || saved.testNumbers !== testNumbers || saved.handoverHours !== handoverHours
-    || saved.repeatLimit !== repeatLimit || saved.repeatAction !== repeatAction);
+    || saved.repeatLimit !== repeatLimit || saved.repeatAction !== repeatAction || saved.offlineReply !== offlineReply);
 
   const save = async () => {
     setBusy(true); setMsg(null); setErrors({});
@@ -140,6 +143,7 @@ function ConversationCard() {
       if (saved?.handoverHours !== handoverHours) values.agent_handover_hours = handoverHours;
       if (saved?.repeatLimit !== repeatLimit) values.repeat_limit = repeatLimit;
       if (saved?.repeatAction !== repeatAction) values.repeat_action = repeatAction;
+      if (saved?.offlineReply !== offlineReply) values.offline_reply = offlineReply;
       const r = await api.saveConnections(values);
       if (r.ok) { setMsg("Saved. The bot uses this from the next message."); await reload(); }
       else { setErrors(r.errors); setMsg("Please fix the marked field."); }
@@ -215,6 +219,19 @@ function ConversationCard() {
           </select>
           <div className="text-xs text-slate-500 mt-0.5">
             Handing over shows the chat under <b>Live sessions</b>, where your team can reply from the dashboard.
+          </div>
+        </label>
+      </div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <label className="block">
+          <div className="font-medium text-slate-700">While the bot is switched Offline</div>
+          <select className="input w-full" value={offlineReply} onChange={(e) => setOfflineReply(e.target.value)}>
+            <option value="send">Send one short "our team will reply" message</option>
+            <option value="silent">Stay silent</option>
+          </select>
+          <div className="text-xs text-slate-500 mt-0.5">
+            Sent once per conversation (after {timeout} minutes of silence it can be sent again), never for every
+            message. Its wording is under <b>Bot messages</b>: "Bot is Offline (customer)" and "(new number)".
           </div>
         </label>
       </div>

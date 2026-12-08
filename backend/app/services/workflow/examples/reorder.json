@@ -1,0 +1,296 @@
+{
+ "schema": 1,
+ "title": "Reorder (facility)",
+ "description": "A repeat order: product, quantity and date, checked back, then Sales confirms the price.",
+ "start": "find_items",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Reorder",
+     "hi": "फिर से ऑर्डर",
+     "gu": "ફરી ઓર્ડર"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "Order a product you bought before",
+     "hi": "पहले खरीदा प्रोडक्ट फिर से मंगाएं",
+     "gu": "પહેલાં ખરીદેલી પ્રોડક્ટ ફરી મંગાવો"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "find_items",
+   "type": "data",
+   "title": "What they ordered before",
+   "x": 40,
+   "y": 40,
+   "source": "orders",
+   "find": "all",
+   "group": "line",
+   "sort": "newest",
+   "limit": 10,
+   "store": "past",
+   "list_line": "{fg_item_code} - {fg_description}"
+  },
+  {
+   "id": "pick",
+   "type": "question",
+   "title": "Which product (from the list)",
+   "x": 380,
+   "y": 40,
+   "store": "item",
+   "text": {
+    "en": "Happy to help with a repeat order! Which product do you want again?",
+    "hi": "दोबारा ऑर्डर में मदद करके खुशी होगी! आपको कौन सा प्रोडक्ट फिर से चाहिए?",
+    "gu": "ફરી ઓર્ડરમાં મદદ કરીને આનંદ થશે! તમારે કઈ પ્રોડક્ટ ફરી જોઈએ છે?"
+   },
+   "input": {
+    "kind": "data_list",
+    "from": "past",
+    "title_field": "fg_item_code",
+    "description_field": "fg_description",
+    "button_text": {
+     "en": "Choose a product",
+     "hi": "प्रोडक्ट चुनें",
+     "gu": "પ્રોડક્ટ પસંદ કરો"
+    },
+    "show": "auto"
+   }
+  },
+  {
+   "id": "q_item",
+   "type": "question",
+   "title": "Which product (typed)",
+   "x": 380,
+   "y": 260,
+   "store": "item",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Happy to help with a repeat order! Please type the product name or your last SO number.",
+    "hi": "दोबारा ऑर्डर में मदद करके खुशी होगी! कृपया प्रोडक्ट का नाम या पिछला SO नंबर लिखें।",
+    "gu": "ફરી ઓર્ડરમાં મદદ કરીને આનંદ થશે! કૃપા કરીને પ્રોડક્ટનું નામ અથવા છેલ્લો SO નંબર લખો."
+   }
+  },
+  {
+   "id": "q_qty",
+   "type": "question",
+   "title": "How many?",
+   "x": 720,
+   "y": 40,
+   "store": "quantity",
+   "input": {
+    "kind": "text"
+   },
+   "validate": {
+    "type": "number",
+    "min": "1"
+   },
+   "max_retries": 2,
+   "text": {
+    "en": "How many pieces this time?",
+    "hi": "इस बार कितने पीस?",
+    "gu": "આ વખતે કેટલા પીસ?"
+   },
+   "invalid_text": {
+    "en": "Please type a number, for example 5000.",
+    "hi": "कृपया संख्या लिखें, जैसे 5000।",
+    "gu": "કૃપા કરીને સંખ્યા લખો, જેમ કે 5000."
+   }
+  },
+  {
+   "id": "q_when",
+   "type": "question",
+   "title": "By when?",
+   "x": 1060,
+   "y": 40,
+   "store": "needed_by",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "By when do you need it?",
+    "hi": "आपको यह कब तक चाहिए?",
+    "gu": "તમારે આ ક્યાં સુધીમાં જોઈએ છે?"
+   }
+  },
+  {
+   "id": "q_confirm",
+   "type": "question",
+   "title": "Check",
+   "x": 1400,
+   "y": 40,
+   "store": "confirm",
+   "text": {
+    "en": "So that is {quantity} pieces of {item}, needed by {needed_by}. Is that right?",
+    "hi": "तो {item} के {quantity} पीस, {needed_by} तक चाहिए। क्या यह सही है?",
+    "gu": "તો {item} ના {quantity} પીસ, {needed_by} સુધીમાં જોઈએ છે. શું આ બરાબર છે?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "yes",
+      "label": {
+       "en": "Yes, that's right",
+       "hi": "हाँ, सही है",
+       "gu": "હા, બરાબર છે"
+      }
+     },
+     {
+      "value": "no",
+      "label": {
+       "en": "Change it",
+       "hi": "बदलें",
+       "gu": "બદલો"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: reorder",
+   "x": 1740,
+   "y": 40,
+   "tags": [
+    "reorder"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "Noted",
+   "x": 2080,
+   "y": 40,
+   "text": {
+    "en": "Thank you! Our sales team will confirm your order and price here.",
+    "hi": "धन्यवाद! हमारी सेल्स टीम यहीं आपका ऑर्डर और कीमत पक्की करेगी।",
+    "gu": "આભાર! અમારી સેલ્સ ટીમ અહીં તમારો ઓર્ડર અને કિંમત નક્કી કરશે."
+   }
+  },
+  {
+   "id": "to_sales",
+   "type": "assign",
+   "title": "Give it to Sales (set your WATI team)",
+   "x": 2420,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Sales"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_sales_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 2760,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_sales",
+   "port": "on_error",
+   "to": "to_sales_busy"
+  },
+  {
+   "id": "e2",
+   "from": "find_items",
+   "port": "found",
+   "to": "pick"
+  },
+  {
+   "id": "e3",
+   "from": "find_items",
+   "port": "none",
+   "to": "q_item"
+  },
+  {
+   "id": "e4",
+   "from": "pick",
+   "port": "next",
+   "to": "q_qty"
+  },
+  {
+   "id": "e5",
+   "from": "pick",
+   "port": "default",
+   "to": "q_qty"
+  },
+  {
+   "id": "e6",
+   "from": "pick",
+   "port": "empty",
+   "to": "q_item"
+  },
+  {
+   "id": "e7",
+   "from": "q_item",
+   "port": "next",
+   "to": "q_qty"
+  },
+  {
+   "id": "e8",
+   "from": "q_qty",
+   "port": "next",
+   "to": "q_when"
+  },
+  {
+   "id": "e9",
+   "from": "q_qty",
+   "port": "retry_exhausted",
+   "to": "q_when"
+  },
+  {
+   "id": "e10",
+   "from": "q_when",
+   "port": "next",
+   "to": "q_confirm"
+  },
+  {
+   "id": "e11",
+   "from": "q_confirm",
+   "port": "opt:yes",
+   "to": "tag"
+  },
+  {
+   "id": "e12",
+   "from": "q_confirm",
+   "port": "opt:no",
+   "to": "find_items"
+  },
+  {
+   "id": "e13",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e14",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_sales"
+  }
+ ]
+}

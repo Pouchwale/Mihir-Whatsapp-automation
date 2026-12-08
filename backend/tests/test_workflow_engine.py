@@ -52,7 +52,9 @@ async def test_a_new_customer_can_be_onboarded_in_every_language(lang, button, c
     msgs, turn = await walk(g, [button, "Shree Industries", "Rajesh Patel", confirm])
     assert turn.stopped == "end"
     assert turn.state.language == lang
-    assert turn.state.vars == {"company": "Shree Industries", "person": "Rajesh Patel"}
+    answers = {k: v for k, v in turn.state.vars.items() if not k.startswith("sys.")}
+    assert answers == {"company": "Shree Industries", "person": "Rajesh Patel"}
+    assert turn.state.vars["sys.language_chosen"] == "yes"  # the next run can skip the question
     assert "Rajesh Patel" in msgs[-1].text  # the goodbye interpolated what they told us
 
 
@@ -286,3 +288,25 @@ def test_the_fixture_survives_a_round_trip_through_json():
     """The editor sends this document back verbatim; a lossy parse would corrupt saved work."""
     doc = onboarding()
     assert schema.parse(json.loads(json.dumps(doc))).routes == schema.parse(copy.deepcopy(doc)).routes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [p.stem for p in sorted(FIXTURE.parent.glob("*.json"))])
+async def test_every_starter_workflow_is_publishable_and_starts(key):
+    """The starters on the Workflows page: a new workflow made from one must have nothing to fix,
+    and must say something when it starts."""
+    from app.services.workflow import store
+
+    ex = store.example(key)
+    assert ex is not None and ex["title"] and ex["description"]
+    assert "title" not in ex["doc"] and "description" not in ex["doc"], "the gallery's text is not part of the doc"
+    if key == "catalogue":
+        # The one starter that needs the owner's own file: publishing is refused until the PDF's
+        # address is filled in, rather than sending customers an attachment that does not exist.
+        issues = validate.validate_graph(ex["doc"])
+        assert [i.level for i in issues] == ["fail"] and "no file address" in issues[0].message
+        send = next(n for n in ex["doc"]["nodes"] if n["id"] == "send")
+        send["media"]["url"] = "https://example.com/catalogue.pdf"
+    assert validate.validate_graph(ex["doc"]) == []
+    turn = await engine.start(schema.parse(ex["doc"]), language="en", system={})
+    assert turn.messages and turn.messages[0].text.strip()

@@ -603,7 +603,7 @@ def test_no_tracked_file_leaks_a_secret_or_personal_data():
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if "Admin Key: " in text or re.search(r"^\s*ADMIN_KEY\s*=\s*(?!change-me|test-|\s*$)\S+", text, re.M):
+        if "Admin Key: " in text or re.search(r"^\s*ADMIN_KEY\s*=\s*(?![\"']?(?:change-me|test-)|\s*$)\S+", text, re.M):
             offenders.append(f"{rel}: looks like a real admin key")
         if "GP3" in text and rel != "backend/tests/test_hardening.py":
             offenders.append(f"{rel}: contains a developer machine path")

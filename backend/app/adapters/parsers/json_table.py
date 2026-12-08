@@ -30,12 +30,17 @@ def parse(body: bytes) -> list[dict]:
                 for k2 in _LIST_KEYS:
                     if isinstance(v.get(k2), list):
                         return _rows_from_list(v[k2])
-        # column-oriented {"SO No": [...], "PO No": [...]}
-        if data and all(isinstance(v, list) for v in data.values()):
+        # column-oriented {"SO No": [...], "PO No": [...]} - lists of plain values only; a list of
+        # objects beside a list of messages ({"payload": [...], "warnings": [...]}) is not columns
+        if data and all(isinstance(v, list) and not any(isinstance(x, (dict, list)) for x in v)
+                        for v in data.values()):
             cols = list(data.keys())
             n = max(len(v) for v in data.values())
             return [{c: (data[c][i] if i < len(data[c]) else None) for c in cols} for i in range(n)]
-        # any single list value
+        # otherwise the table is the list of records: the longest list of objects, under any name
+        tables = [v for v in data.values() if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)]
+        if tables:
+            return _rows_from_list(max(tables, key=len))
         lists = [v for v in data.values() if isinstance(v, list)]
         if len(lists) == 1:
             return _rows_from_list(lists[0])

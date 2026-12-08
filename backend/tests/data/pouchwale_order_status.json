@@ -1,0 +1,409 @@
+{
+  "title": "Pouchwale order status",
+  "description": "Says hello, asks the language and what it is about, then walks the customer to the real status of one item in one of their own orders.",
+  "schema": 1,
+  "start": "greet",
+  "settings": {
+    "multilingual": true,
+    "idle_minutes": 30,
+    "triggers": {
+      "keywords": [
+        {
+          "text": "pouchtest",
+          "match": "exact"
+        }
+      ],
+      "menu": {
+        "enabled": false,
+        "label": {
+          "en": "",
+          "hi": "",
+          "gu": ""
+        }
+      },
+      "unknown_customer": false
+    }
+  },
+  "nodes": [
+    {
+      "id": "greet",
+      "type": "message",
+      "title": "Welcome",
+      "x": 40,
+      "y": 40,
+      "text": {
+        "en": "🙏 Welcome to GUJARAT PRINTPACK PUBLICATION PRIVATE LIMITED!\n\nWe make printed pouches, labels and sleeves. I can check your order status for you.",
+        "hi": "🙏 पाउचवाले में आपका स्वागत है!\n\nहम प्रिंटेड पाउच, लेबल और स्लीव्स बनाते हैं। मैं आपके ऑर्डर का स्टेटस बता सकता हूँ।",
+        "gu": "🙏 પાઉચવાલેમાં આપનું સ્વાગત છે!\n\nઅમે પ્રિન્ટેડ પાઉચ, લેબલ અને સ્લીવ્સ બનાવીએ છીએ. હું તમારા ઓર્ડરનું સ્ટેટસ જણાવી શકું છું."
+      }
+    },
+    {
+      "id": "lang",
+      "type": "question",
+      "title": "Language",
+      "x": 420,
+      "y": 40,
+      "text": {
+        "en": "Please choose your language.\n",
+        "hi": "Please choose your language.\nकृपया अपनी भाषा चुनें।\nકૃપા કરીને તમારી ભાષા પસંદ કરો.",
+        "gu": "Please choose your language.\nकृपया अपनी भाषा चुनें।\nકૃપા કરીને તમારી ભાષા પસંદ કરો."
+      },
+      "input": {
+        "kind": "language"
+      }
+    },
+    {
+      "id": "product",
+      "type": "question",
+      "title": "What it is about",
+      "x": 800,
+      "y": 40,
+      "store": "product",
+      "text": {
+        "en": "What is it about?",
+        "hi": "यह किस बारे में है?",
+        "gu": "આ શેના વિશે છે?"
+      },
+      "input": {
+        "kind": "buttons",
+        "options": [
+          {
+            "value": "pouch",
+            "label": {
+              "en": "Pouch",
+              "hi": "पाउच",
+              "gu": "પાઉચ"
+            }
+          },
+          {
+            "value": "label",
+            "label": {
+              "en": "Label",
+              "hi": "लेबल",
+              "gu": "લેબલ"
+            }
+          },
+          {
+            "value": "sleeves",
+            "label": {
+              "en": "Sleeves",
+              "hi": "स्लीव्स",
+              "gu": "સ્લીવ્સ"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "service",
+      "type": "question",
+      "title": "How we can help",
+      "x": 1180,
+      "y": 40,
+      "store": "need",
+      "text": {
+        "en": "How can we help you today?",
+        "hi": "आज हम आपकी क्या मदद कर सकते हैं?",
+        "gu": "આજે અમે તમારી શું મદદ કરી શકીએ?"
+      },
+      "input": {
+        "kind": "buttons",
+        "options": [
+          {
+            "value": "order_status",
+            "label": {
+              "en": "Order status",
+              "hi": "ऑर्डर स्टेटस",
+              "gu": "ઓર્ડર સ્ટેટસ"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "find_orders",
+      "type": "data",
+      "title": "Their orders",
+      "x": 1560,
+      "y": 40,
+      "source": "orders",
+      "find": "all",
+      "group": "so",
+      "sort": "newest",
+      "limit": 10,
+      "store": "orders",
+      "save": {},
+      "list_line": "SO {so_no} - {real_status}"
+    },
+    {
+      "id": "pick_so",
+      "type": "question",
+      "title": "Which order",
+      "x": 1940,
+      "y": 40,
+      "store": "so",
+      "text": {
+        "en": "Here are your recent orders. Which one would you like the status of?",
+        "hi": "ये आपके हाल के ऑर्डर हैं। आप किसका स्टेटस जानना चाहेंगे?",
+        "gu": "આ તમારા તાજેતરના ઓર્ડર છે. તમે કયાનું સ્ટેટસ જાણવા માંગો છો?"
+      },
+      "input": {
+        "kind": "data_list",
+        "from": "orders",
+        "title_field": "so_no",
+        "description_field": "",
+        "button_text": {
+          "en": "Choose an order",
+          "hi": "एक ऑर्डर चुनें",
+          "gu": "ઓર્ડર પસંદ કરો"
+        },
+        "show": "auto"
+      }
+    },
+    {
+      "id": "find_items",
+      "type": "data",
+      "title": "Items in that order",
+      "x": 2320,
+      "y": 40,
+      "source": "orders",
+      "find": "so",
+      "match": "{so}",
+      "group": "line",
+      "sort": "as_is",
+      "limit": 10,
+      "store": "items",
+      "save": {},
+      "list_line": "{fg_item_code} - {real_status}"
+    },
+    {
+      "id": "pick_item",
+      "type": "question",
+      "title": "Which item",
+      "x": 2700,
+      "y": 40,
+      "store": "item",
+      "text": {
+        "en": "Which item in SO {so}?\nPlease Select FG CODE",
+        "hi": "SO {so} में कौन-सा आइटम?",
+        "gu": "SO {so} માં કયો આઇટમ?"
+      },
+      "input": {
+        "kind": "data_list",
+        "from": "items",
+        "title_field": "fg_item_code",
+        "description_field": "fg_description",
+        "button_text": {
+          "en": "Choose an item",
+          "hi": "आइटम चुनें",
+          "gu": "આઇટમ પસંદ કરો"
+        },
+        "show": "list"
+      }
+    },
+    {
+      "id": "show_item",
+      "type": "message",
+      "title": "The status",
+      "x": 3080,
+      "y": 40,
+      "text": {
+        "en": "*SO {so} · {item}*\nStatus: {item_status}",
+        "hi": "*SO {so} · {item}*\nस्टेटस: {item_status}",
+        "gu": "*SO {so} · {item}*\nસ્ટેટસ: {item_status}"
+      }
+    },
+    {
+      "id": "show_order",
+      "type": "message",
+      "title": "The order's status",
+      "x": 2700,
+      "y": 326,
+      "text": {
+        "en": "*SO {so}*\nStatus: {so_status}",
+        "hi": "*SO {so}*\nस्टेटस: {so_status}",
+        "gu": "*SO {so}*\nસ્ટેટસ: {so_status}"
+      }
+    },
+    {
+      "id": "done",
+      "type": "question",
+      "title": "Anything else",
+      "x": 3080,
+      "y": 274,
+      "store": "again",
+      "text": {
+        "en": "Anything else?",
+        "hi": "और कुछ?",
+        "gu": "બીજું કંઈ?"
+      },
+      "input": {
+        "kind": "buttons",
+        "options": [
+          {
+            "value": "another",
+            "label": {
+              "en": "Check another",
+              "hi": "दूसरा ऑर्डर",
+              "gu": "બીજો ઓર્ડર"
+            }
+          },
+          {
+            "value": "done",
+            "label": {
+              "en": "Done",
+              "hi": "हो गया",
+              "gu": "થઈ ગયું"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "bye",
+      "type": "end",
+      "title": "Thank you",
+      "x": 3460,
+      "y": 40,
+      "text": {
+        "en": "Thank you for choosing GUJARAT PRINTPACK PUBLICATION PRIVATE LIMITED! 🙏",
+        "hi": "पाउचवाले चुनने के लिए धन्यवाद! 🙏",
+        "gu": "પાઉચવાલે પસંદ કરવા બદલ આભાર! 🙏"
+      }
+    },
+    {
+      "id": "no_orders",
+      "type": "end",
+      "title": "No orders",
+      "x": 1940,
+      "y": 308,
+      "text": {
+        "en": "I could not find an order for this number in the production system yet.\n\nPlease contact our team and we will check it for you.",
+        "hi": "इस नंबर के लिए अभी प्रोडक्शन सिस्टम में कोई ऑर्डर नहीं मिला।\n\nकृपया हमारी टीम से संपर्क करें, हम जाँच कर बताएंगे।",
+        "gu": "આ નંબર માટે હજી પ્રોડક્શન સિસ્ટમમાં કોઈ ઓર્ડર મળ્યો નથી.\n\nકૃપા કરીને અમારી ટીમનો સંપર્ક કરો, અમે તપાસી જણાવીશું."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "greet",
+      "port": "next",
+      "to": "lang"
+    },
+    {
+      "id": "e2",
+      "from": "lang",
+      "port": "opt:en",
+      "to": "product"
+    },
+    {
+      "id": "e3",
+      "from": "lang",
+      "port": "opt:hi",
+      "to": "product"
+    },
+    {
+      "id": "e4",
+      "from": "lang",
+      "port": "opt:gu",
+      "to": "product"
+    },
+    {
+      "id": "e5",
+      "from": "product",
+      "port": "opt:pouch",
+      "to": "service"
+    },
+    {
+      "id": "e6",
+      "from": "product",
+      "port": "opt:label",
+      "to": "service"
+    },
+    {
+      "id": "e7",
+      "from": "product",
+      "port": "opt:sleeves",
+      "to": "service"
+    },
+    {
+      "id": "e8",
+      "from": "service",
+      "port": "opt:order_status",
+      "to": "find_orders"
+    },
+    {
+      "id": "e9",
+      "from": "find_orders",
+      "port": "found",
+      "to": "pick_so"
+    },
+    {
+      "id": "e10",
+      "from": "find_orders",
+      "port": "none",
+      "to": "no_orders"
+    },
+    {
+      "id": "e11",
+      "from": "pick_so",
+      "port": "next",
+      "to": "find_items"
+    },
+    {
+      "id": "e12",
+      "from": "pick_so",
+      "port": "empty",
+      "to": "no_orders"
+    },
+    {
+      "id": "e13",
+      "from": "find_items",
+      "port": "found",
+      "to": "pick_item"
+    },
+    {
+      "id": "e14",
+      "from": "find_items",
+      "port": "none",
+      "to": "show_order"
+    },
+    {
+      "id": "e15",
+      "from": "pick_item",
+      "port": "next",
+      "to": "show_item"
+    },
+    {
+      "id": "e16",
+      "from": "pick_item",
+      "port": "empty",
+      "to": "show_order"
+    },
+    {
+      "id": "e17",
+      "from": "show_item",
+      "port": "next",
+      "to": "done"
+    },
+    {
+      "id": "e18",
+      "from": "show_order",
+      "port": "next",
+      "to": "done"
+    },
+    {
+      "id": "e19",
+      "from": "done",
+      "port": "opt:another",
+      "to": "find_orders"
+    },
+    {
+      "id": "e20",
+      "from": "done",
+      "port": "opt:done",
+      "to": "bye"
+    }
+  ]
+}

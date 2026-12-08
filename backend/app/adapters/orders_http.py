@@ -3,16 +3,47 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from .orders_base import FetchResult
-from .parsers import detect_format, parse
+from ..services import share_links
+from .orders_base import FetchResult, matched_columns
+from .parsers import detect_format, parse_explained
 
 
 class OrdersApiError(Exception):
     pass
+
+
+PLACEHOLDER = re.compile(r"=(REPORT_ID|YOUR_[A-Z_]+|<[^>]*>|\{[^}]*\})(&|$)")
+
+
+MAX_PAGES = 200  # 200 pages of 500 rows; the site allows 120 calls a minute
+
+
+def _paged(body: bytes) -> tuple[dict, list] | None:
+    """The JSON page and its rows, when the answer is a paged {"rows": [...], "nextOffset": ...}."""
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(doc, dict) and "nextOffset" in doc and isinstance(doc.get("rows"), list):
+        return doc, list(doc["rows"])
+    return None
+
+
+def clean_key(key: str | None, name: str | None = "") -> str:
+    """The key as pasted can carry extras copied from an example: spaces or a line break, quotes, or a
+    leading "Bearer " / "X-API-Key:". The server wants only the key itself."""
+    k = (key or "").strip().strip("\"'").strip()
+    for label in ("bearer ", "authorization:", f"{(name or '').strip().lower()}:", "x-api-key:"):
+        if label != ":" and k.lower().startswith(label):
+            k = k[len(label):].strip().strip("\"'").strip()
+    if k.lower().startswith("bearer "):
+        k = k[7:].strip()
+    return k
 
 
 class HttpSource:
@@ -22,21 +53,37 @@ class HttpSource:
     def describe(self) -> str:
         return f"http {self.settings.orders_api_method} {self.settings.orders_api_url}"
 
+    def _key(self) -> str:
+        return clean_key(self.settings.orders_api_key, self.settings.orders_api_key_name)
+
     def _auth(self) -> tuple[dict, dict]:
         s = self.settings
         headers: dict[str, str] = {"Accept": "application/json, text/csv, text/html, */*"}
         params: dict[str, str] = {}
-        if s.orders_api_key:
+        key = self._key()
+        if key:
             if s.orders_api_key_in == "bearer":
-                headers["Authorization"] = f"Bearer {s.orders_api_key}"
+                headers["Authorization"] = f"Bearer {key}"
             elif s.orders_api_key_in == "query":
-                params[s.orders_api_key_name or "apikey"] = s.orders_api_key
+                params[s.orders_api_key_name or "apikey"] = key
             else:
-                headers[s.orders_api_key_name or "X-API-Key"] = s.orders_api_key
+                headers[(s.orders_api_key_name or "X-API-Key").strip()] = key
         return headers, params
 
+    def _refused_hint(self, status: int) -> str:
+        """Plain words for a 401/403, without ever showing the key itself."""
+        s = self.settings
+        key = self._key()
+        if not key:
+            return " - no API key is saved, so none was sent."
+        where = {"bearer": "as Authorization: Bearer", "query": f"in the URL as {s.orders_api_key_name or 'apikey'}"}.get(
+            s.orders_api_key_in, f"in the header {(s.orders_api_key_name or 'X-API-Key').strip()}")
+        return (f" - the bot sent a {len(key)}-character key ending {key[-4:]} {where}, and the server refused it."
+                " Check the key is still active, was copied in full when it was created, and was made on the"
+                " same site as this URL (a key made in a test/preview copy does not work on the published one).")
+
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8), retry=retry_if_exception_type(OrdersApiError), reraise=True)
-    async def _download(self) -> tuple[bytes, str | None]:
+    async def _download(self, offset: int | None = None) -> tuple[bytes, str | None]:
         s = self.settings
         if not s.orders_api_url:
             raise RuntimeError("ORDERS_API_URL is empty")
@@ -47,21 +94,71 @@ class HttpSource:
                 body_arg = {"json": json.loads(s.orders_api_body)}
             except ValueError:
                 body_arg = {"content": s.orders_api_body}
+        # A Dropbox / Drive / OneDrive share link answers with a preview page; turn it into the
+        # direct-download form, exactly as the customer list does.
+        blocked = share_links.refuse(s.orders_api_url)
+        if blocked:
+            raise RuntimeError(blocked)
+        link, _note = share_links.direct(s.orders_api_url)
+        # Merge the key into the URL rather than passing params=: httpx replaces a URL's whole query
+        # string with params, so ".../orders?company=pouchwale&page=1" would lose both and the API
+        # would answer a different question than the one on the page.
+        url = httpx.URL(link)
+        if params:
+            url = url.copy_merge_params(params)
+        if offset is not None:
+            url = url.copy_set_param("offset", str(offset))
         try:
             async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-                r = await client.request(s.orders_api_method, s.orders_api_url, headers=headers, params=params, **body_arg)
+                r = await client.request(s.orders_api_method, url, headers=headers, **body_arg)
         except httpx.HTTPError as e:
             raise OrdersApiError(str(e)) from e
         if r.status_code >= 500 or r.status_code == 429:
             raise OrdersApiError(f"orders api {r.status_code}")
         if r.status_code >= 400:
-            raise RuntimeError(f"orders api {r.status_code}: {r.text[:300]}")
+            hint = self._refused_hint(r.status_code) if r.status_code in (401, 403) else ""
+            if PLACEHOLDER.search(s.orders_api_url):
+                hint += " The URL still holds a placeholder (like REPORT_ID) - put the real value in."
+            raise RuntimeError(f"orders api {r.status_code}: {r.text[:300]}{hint}")
+        if share_links.is_share_link(link) and share_links.looks_like_a_web_page(r.content, r.headers.get("content-type")):
+            raise RuntimeError(share_links.page_instead_of_file(link))
         return r.content, r.headers.get("content-type")
 
-    async def fetch(self) -> FetchResult:
+    async def _download_all(self) -> tuple[bytes, str | None]:
+        """Reads every page when a JSON answer says there is more ({"rows": [...], "nextOffset": 500}).
+        Any other answer is returned exactly as it came."""
         body, ctype = await self._download()
+        page = _paged(body)
+        if page is None:
+            return body, ctype
+        doc, rows = page
+        seen: set[int] = set()
+        while (nxt := doc.get("nextOffset")) is not None and len(seen) < MAX_PAGES:
+            try:
+                nxt = int(nxt)
+            except (TypeError, ValueError):
+                break
+            if nxt in seen:
+                break
+            seen.add(nxt)
+            more, _ = await self._download(offset=nxt)
+            nextpage = _paged(more)
+            if nextpage is None:
+                break
+            doc, extra = nextpage
+            if not extra:
+                break
+            rows.extend(extra)
+        if not seen:
+            return body, ctype
+        whole = {**json.loads(body), "rows": rows, "nextOffset": None, "pages": len(seen) + 1}
+        return json.dumps(whole).encode("utf-8"), "application/json"
+
+    async def fetch(self) -> FetchResult:
+        body, ctype = await self._download_all()
         fmt = self.settings.orders_format
         if fmt == "auto":
             fmt = detect_format(ctype, self.settings.orders_api_url, body)
-        rows = await asyncio.to_thread(parse, body, fmt, self.settings.orders_sheet or None)
-        return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)")
+        rows = await asyncio.to_thread(parse_explained, body, fmt, self.settings.orders_sheet or None,
+                                       self.settings.orders_format == "auto", ctype, matched_columns(self.settings))
+        return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)", raw=body, suffix=fmt)

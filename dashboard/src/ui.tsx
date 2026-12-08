@@ -49,12 +49,12 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
 
 export function Badge({ children, tone = "slate" }: { children: ReactNode; tone?: string }) {
   const map: Record<string, string> = {
-    slate: "bg-slate-100 text-slate-700",
-    green: "bg-emerald-100 text-emerald-700",
-    red: "bg-rose-100 text-rose-700",
-    amber: "bg-amber-100 text-amber-800",
-    blue: "bg-blue-100 text-blue-700",
-    violet: "bg-violet-100 text-violet-700",
+    slate: "bg-slate-100 text-ink",
+    green: "bg-emerald-100 text-emerald-800",
+    red: "bg-rose-100 text-rose-800",
+    amber: "bg-pw-yellow text-ink",
+    blue: "bg-sky-100 text-sky-800",
+    violet: "bg-pink-100 text-pink-800",
   };
   return <span className={`badge ${map[tone] || map.slate}`}>{children}</span>;
 }
@@ -69,9 +69,9 @@ export const OUTCOME_TONE: Record<string, string> = {
 export function Stat({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: string }) {
   return (
     <div className="card">
-      <div className="text-xs uppercase tracking-wide text-slate-500">{label}</div>
-      <div className={`text-2xl font-semibold mt-1 ${tone === "red" ? "text-rose-600" : tone === "amber" ? "text-amber-600" : tone === "green" ? "text-emerald-600" : ""}`}>{value}</div>
-      {sub && <div className="text-xs text-slate-500 mt-1">{sub}</div>}
+      <div className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-slate-600">{label}</div>
+      <div className={`font-display font-black text-4xl leading-none mt-2 ${tone === "red" ? "text-rose-600" : tone === "amber" ? "text-amber-700" : tone === "green" ? "text-emerald-600" : "text-ink"}`}>{value}</div>
+      {sub && <div className="text-xs font-semibold text-slate-600 mt-1.5">{sub}</div>}
     </div>
   );
 }
@@ -82,7 +82,7 @@ export function Empty({ children }: { children: ReactNode }) {
 
 export function ErrorBox({ msg }: { msg: string | null }) {
   if (!msg) return null;
-  return <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm px-3 py-2">{msg}</div>;
+  return <div className="rounded-xl bg-rose-50 border-2 border-rose-600 text-rose-800 text-sm font-bold px-3 py-2">{msg}</div>;
 }
 
 /** Shows invisible differences between two strings (trailing spaces, case, NBSP). */

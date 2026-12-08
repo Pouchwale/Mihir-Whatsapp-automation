@@ -1,5 +1,7 @@
 {
   "schema": 1,
+  "title": "New number sign-up",
+  "description": "For a number not in your customer list: language, company, contact person, a check, thank you.",
   "start": "n_lang",
   "settings": {},
   "nodes": [

@@ -23,6 +23,7 @@ from ..services.workflow import engine, presets, runtime, schema, store, wati_im
 from ..services.workflow import lookup as data_lookup
 from ..services.workflow.validate import validate_graph
 from .admin import require_admin
+from ..security import require_stepup
 from fastapi import Depends
 
 router = APIRouter(prefix="/admin/api/workflows", dependencies=[Depends(require_admin)])
@@ -117,7 +118,8 @@ async def list_all():
 
 @router.get("/examples")
 async def list_examples():
-    return [{"key": e["key"], "title": e["title"], "description": e["description"]} for e in store.examples()]
+    return [{"key": e["key"], "title": e["title"], "description": e["description"], "steps": e["steps"]}
+            for e in store.examples()]
 
 
 @router.post("/validate")
@@ -211,8 +213,15 @@ async def data_fields():
     except Exception:  # noqa: BLE001 - the editor still works without the suggestions
         statuses = []
 
-    def field(name: str, label: str, values: list[str] | None = None) -> dict:
-        return {"name": name, "label": label, "values": values or []}
+    def field(name: str, label: str, values: list[str] | None = None, header: str | None = None) -> dict:
+        # A column removed on the Data sources page is still offered - a workflow may be built before
+        # the data is - but it says so, since the value will be blank until it is matched again.
+        unmatched = header is not None and not str(header).strip()
+        return {"name": name, "label": f"{label} (not matched)" if unmatched else label, "values": values or []}
+
+    def mine(name: str, fallback: str) -> dict:
+        return field(name, columns.get(name) or fallback, statuses if name == "real_status" else None,
+                     columns.get(name, ""))
 
     return {
         "sources": [
@@ -221,16 +230,15 @@ async def data_fields():
                        {"value": "so", "label": "The order with an SO number"},
                        {"value": "po", "label": "The order with a PO number"},
                        {"value": "fg", "label": "The orders with an item code"}],
-             "fields": [field("so_no", columns.get("so_no", "SO No")),
-                        field("po_no", columns.get("po_no", "PO No")),
-                        field("fg_item_code", columns.get("fg_item_code", "FG Item Code")),
-                        field("fg_description", columns.get("fg_description", "FG Description")),
-                        field("real_status", columns.get("real_status", "Real Status"), statuses),
-                        field("customer_name", columns.get("customer_name", "Customer Name"))]},
+             "fields": [mine("so_no", "SO No"), mine("po_no", "PO No"), mine("fg_item_code", "FG Item Code"),
+                        mine("fg_description", "FG Description"), mine("real_status", "Real Status"),
+                        mine("customer_name", "Customer Name"), mine("customer_code", "Customer Code")]
+                       + [field(c["key"], c["label"]) for c in s.orders_custom_columns or []]},
             {"value": "customer", "label": "Their record in your customer list",
              "finds": [{"value": "all", "label": "Their own record"}],
-             "fields": [field("customer_code", s.customers_col_code or "Customer Code"),
-                        field("customer_name", s.customers_col_name or "Customer Name")]},
+             "fields": [field("customer_code", s.customers_col_code or "Customer Code", header=s.customers_col_code),
+                        field("customer_name", s.customers_col_name or "Customer Name", header=s.customers_col_name)]
+                       + [field(c["key"], c["label"]) for c in s.customers_custom_columns or []]},
         ],
         "ops": [{"value": "eq", "label": "is"}, {"value": "ne", "label": "is not"},
                 {"value": "contains", "label": "contains"}, {"value": "is_set", "label": "is filled in"},
@@ -322,7 +330,7 @@ async def rename(key: str, body: RenameIn):
         raise HTTPException(404, f"no workflow called {key!r}") from None
 
 
-@router.delete("/{key}")
+@router.delete("/{key}", dependencies=[Depends(require_stepup("delete_workflow"))])
 async def delete(key: str):
     try:
         return await store.remove(key)
@@ -430,6 +438,8 @@ async def simulate(key: str, body: SimulateIn):
             return await data_lookup.find(db, phone, str(rule.get("source") or ""), value)
 
         async def rows(spec: dict, state) -> list[dict] | None:
+            if spec.get("source") == schema.FACILITIES_SOURCE:  # every published facility, as a test number sees it
+                return await runtime.facility_entries(phone, state, db, preview=True)
             return await data_lookup.find_rows(db, phone, spec)
 
         if body.state:

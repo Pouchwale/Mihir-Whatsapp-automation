@@ -71,13 +71,13 @@ export default function FlowCanvas({ nodes, edges, templates, lang, labelOf, sel
           <svg width={W} height={H} className="absolute inset-0 pointer-events-none">
             <defs>
               <marker id="fc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#4A4A4A" />
               </marker>
             </defs>
             {paths.map((p, i) =>
               p ? (
                 <g key={i}>
-                  <path d={p.d} fill="none" stroke={p.back ? "#cbd5e1" : "#94a3b8"} strokeWidth={1.5} strokeDasharray={p.back ? "4 3" : undefined} markerEnd="url(#fc-arrow)" />
+                  <path d={p.d} fill="none" stroke={p.back ? "#C9C9C4" : "#4A4A4A"} strokeWidth={1.5} strokeDasharray={p.back ? "4 3" : undefined} markerEnd="url(#fc-arrow)" />
                   <text x={p.lx} y={p.ly} textAnchor="middle" className="fill-slate-500" style={{ fontSize: 10 }} paintOrder="stroke" stroke="#fff" strokeWidth={3.5}>
                     {p.e.label}
                   </text>

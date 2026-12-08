@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type CustomerRow } from "../api";
 import MenuPreview from "../MenuPreview";
-import { SimAction, SimMessage } from "./types";
+import { SimAction, SimMessage, SimTurn } from "./types";
 import { MediaPreview, WaText } from "./whatsapp";
 
 interface Bubble {
@@ -9,15 +9,17 @@ interface Bubble {
   text: string;
   msg?: SimMessage;
   tapped?: boolean;
+  /** the step that produced it, so the chat can say which step answered */
+  nodeId?: string;
 }
 
 /** Steps that reach outside the conversation are shown, not performed. */
 function asActionBubbles(actions: SimAction[]): Bubble[] {
-  return actions.map((a) => ({ dir: "action" as const, text: a.describe }));
+  return actions.map((a) => ({ dir: "action" as const, text: a.describe, nodeId: a.node_id }));
 }
 
 function asBotBubbles(messages: SimMessage[]): Bubble[] {
-  return messages.map((m) => ({ dir: "out" as const, text: m.text, msg: m }));
+  return messages.map((m) => ({ dir: "out" as const, text: m.text, msg: m, nodeId: m.node_id }));
 }
 
 /** What the AI did this turn - the test chat really asks it, so the owner sees what a customer gets. */
@@ -70,11 +72,17 @@ function ListChoices({ msg, onPick, disabled }: { msg: SimMessage; onPick: (t: s
  *
  *  This is a dry run of the graph: no WhatsApp message is sent, no conversation is created and the
  *  real bot is untouched, so a draft can be tested long before customers can reach it. */
-export default function Simulator({ wfKey, title, hasPublished, onClose }: {
+export default function Simulator({ wfKey, title, hasPublished, onClose, steps, onTrail, onStep }: {
   wfKey: string;
   title: string;
   hasPublished: boolean;
   onClose: () => void;
+  /** step id -> its title, to label each message with the step that sent it */
+  steps: Record<string, string>;
+  /** the steps this test has gone through, and the one waiting for the customer now */
+  onTrail: (trail: string[], current: string | null) => void;
+  /** show a step on the canvas */
+  onStep: (id: string) => void;
 }) {
   const [log, setLog] = useState<Bubble[]>([]);
   const [state, setState] = useState<Record<string, unknown> | null>(null);
@@ -95,6 +103,19 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const trail = useRef<string[]>([]);
+
+  // Tell the canvas where the test has been and where it is now, and bring that step into view.
+  const track = (r: SimTurn, fresh: boolean) => {
+    const ids = [...r.messages.map((m) => m.node_id), ...(r.actions ?? []).map((a) => a.node_id), r.node?.id ?? ""]
+      .filter((id): id is string => !!id);
+    trail.current = fresh ? ids : [...trail.current, ...ids];
+    const waiting = !["end", "jump", "handed_over", "no_route", "cap"].includes(r.stopped);
+    const now = waiting ? r.node?.id ?? null : null;
+    onTrail([...new Set(trail.current)], now);
+    if (now) onStep(now);
+  };
+  useEffect(() => () => onTrail([], null), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const restart = async (which: "draft" | "published" = use, phone: string = asPhone) => {
     setBusy(true);
@@ -106,6 +127,7 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
       setState(r.state);
       setStopped(r.stopped);
       setLog([...asActionBubbles(r.actions ?? []), ...asBotBubbles(r.messages)]);
+      track(r, true);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -159,6 +181,7 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
       setState(r.state);
       setStopped(r.stopped);
       setLog((l) => [...l, ...aiNote(r.ai, r.ai_ready), ...asActionBubbles(r.actions ?? []), ...asBotBubbles(r.messages)]);
+      track(r, false);
       if (r.jump_to) setLog((l) => [...l, { dir: "action", text: `Hands over to the workflow "${r.jump_to}"` }]);
     } catch (e) {
       setErr((e as Error).message);
@@ -175,11 +198,14 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
   const asCustomer = typing ? found ?? null : customers.find((c) => c.phone === asPhone) ?? null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={`Test ${title}`}
-        className="bg-white rounded-xl shadow-lg w-full max-w-2xl max-h-full flex flex-col" onClick={(e) => e.stopPropagation()}>
+    <div className="h-full flex flex-col" role="region" aria-label={`Test ${title}`}>
+      <div className="flex flex-col min-h-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-2">
-          <div className="font-medium text-sm">Test “{title}”</div>
+          <div className="font-extrabold text-sm w-full flex items-center">
+            <span className="truncate">Test “{title}”</span>
+            <button className="btn-ghost text-xs !h-7 ml-auto" onClick={() => restart()}>Start again</button>
+            <button className="btn-ghost text-xs !h-7 ml-1" onClick={onClose}>Close</button>
+          </div>
           {hasPublished && (
             <select className="input text-xs !h-8" value={use}
               onChange={(e) => { const v = e.target.value as "draft" | "published"; setUse(v); void restart(v); }}>
@@ -222,12 +248,11 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
             <input className="input text-xs !h-8 w-28" value={contact} onChange={(e) => setContact(e.target.value)}
               aria-label="Test customer name" title="The customer name {sys.customer_name} shows in this test" />
           )}
-          <button className="btn-ghost text-xs !h-8 ml-auto" onClick={() => restart()}>Start again</button>
-          <button className="btn-ghost text-xs !h-8" onClick={onClose}>Close</button>
         </div>
 
         <div className="px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50 border-b border-slate-200">
           Nothing is sent to WhatsApp — this walks the steps you drew and shows what a customer would see.
+          The canvas marks the steps it went through, and <b>“Test is here”</b> on the step waiting for an answer.
           {asPhone && (
             <> Running as <span className="font-mono">{asPhone}</span>
               {asCustomer
@@ -240,7 +265,7 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
 
         {err && <div className="px-3 py-2 text-xs text-rose-700 bg-rose-50">{err}</div>}
 
-        <div className="flex-1 overflow-auto p-3 space-y-2 bg-[#efeae2] min-h-[280px]">
+        <div className="flex-1 overflow-auto p-3 space-y-2 bg-[#efeae2] min-h-0">
           {log.map((b, i) => {
             if (b.dir === "action") {
               return (
@@ -268,7 +293,14 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
             const m = b.msg;
             const live = !busy && i === last;
             return (
-              <div key={i} className="max-w-[80%] rounded-lg px-3 py-2 text-sm shadow-sm bg-white space-y-1.5">
+              <div key={i} className="max-w-[88%] space-y-0.5">
+              {b.nodeId && (i === 0 || log[i - 1].nodeId !== b.nodeId || log[i - 1].dir !== "out") && (
+                <button type="button" onClick={() => onStep(b.nodeId!)} title="Show this step on the canvas"
+                  className="text-[10.5px] font-bold text-slate-600 hover:text-pw-pink hover:underline">
+                  ↳ step: {steps[b.nodeId] || b.nodeId}
+                </button>
+              )}
+              <div className="rounded-lg px-3 py-2 text-sm shadow-sm bg-white space-y-1.5">
                 {m?.media?.url && <MediaPreview type={m.media.type} url={m.media.url} />}
                 {m?.header && <div className="font-semibold"><WaText text={m.header} /></div>}
                 {(b.text || m?.media?.caption) && <div><WaText text={b.text || m?.media?.caption || ""} /></div>}
@@ -286,6 +318,7 @@ export default function Simulator({ wfKey, title, hasPublished, onClose }: {
                   />
                 )}
                 {m?.options?.kind === "list" && <ListChoices msg={m} disabled={!live} onPick={(t) => send(t, true)} />}
+              </div>
               </div>
             );
           })}

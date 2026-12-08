@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import MenuPreview from "../MenuPreview";
 import { Badge, Empty, ErrorBox, OUTCOME_TONE, fmt, usePoll } from "../ui";
 
 export default function Messages() {
-  const [phone, setPhone] = useState("");
+  const [params] = useSearchParams();
+  const [phone, setPhone] = useState(params.get("phone") ?? "");  // opened from another page for one number
   const [q, setQ] = useState("");
   const [direction, setDirection] = useState("");
   const [outcome, setOutcome] = useState("");
@@ -14,7 +16,7 @@ export default function Messages() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Chat log</h1>
+      <h1 className="page-title">Chat log</h1>
       <div className="flex flex-wrap gap-2">
         <input className="input" placeholder="Phone" value={phone} onChange={(e) => { setPhone(e.target.value); setPage(1); }} />
         <input className="input flex-1 min-w-[200px]" placeholder="Search text / transcript" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />

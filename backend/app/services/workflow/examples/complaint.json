@@ -1,0 +1,303 @@
+{
+ "schema": 1,
+ "title": "Raise a complaint (facility)",
+ "description": "Which order, what went wrong, the details and a photo; then Support takes over.",
+ "start": "find_orders",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Raise a complaint",
+     "hi": "शिकायत दर्ज करें",
+     "gu": "ફરિયાદ નોંધાવો"
+    },
+    "group": "orders",
+    "audience": "customers",
+    "description": {
+     "en": "Damaged, late or wrong? Tell us and we will fix it",
+     "hi": "खराब, देर से या गलत? बताइए, हम ठीक करेंगे",
+     "gu": "ખરાબ, મોડું કે ખોટું? જણાવો, અમે સુધારીશું"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "find_orders",
+   "type": "data",
+   "title": "Their orders",
+   "x": 40,
+   "y": 40,
+   "source": "orders",
+   "find": "all",
+   "group": "so",
+   "sort": "newest",
+   "limit": 10,
+   "store": "orders",
+   "list_line": "SO {so_no} - {real_status}"
+  },
+  {
+   "id": "pick_so",
+   "type": "question",
+   "title": "Which order (from the list)",
+   "x": 380,
+   "y": 40,
+   "store": "order",
+   "text": {
+    "en": "Sorry to hear something went wrong. 🙏 Which order is it about?",
+    "hi": "माफ़ कीजिए, कुछ गलत हुआ। 🙏 यह किस ऑर्डर के बारे में है?",
+    "gu": "માફ કરશો, કંઈક ખોટું થયું. 🙏 આ કયા ઓર્ડર વિશે છે?"
+   },
+   "input": {
+    "kind": "data_list",
+    "from": "orders",
+    "title_field": "so_no",
+    "description_field": "real_status",
+    "button_text": {
+     "en": "Choose an order",
+     "hi": "ऑर्डर चुनें",
+     "gu": "ઓર્ડર પસંદ કરો"
+    },
+    "show": "auto"
+   }
+  },
+  {
+   "id": "q_order",
+   "type": "question",
+   "title": "Which order (typed)",
+   "x": 380,
+   "y": 260,
+   "store": "order",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Sorry to hear something went wrong. 🙏 Please type the SO number it is about.",
+    "hi": "माफ़ कीजिए, कुछ गलत हुआ। 🙏 कृपया उसका SO नंबर लिखें।",
+    "gu": "માફ કરશો, કંઈક ખોટું થયું. 🙏 કૃપા કરીને તેનો SO નંબર લખો."
+   }
+  },
+  {
+   "id": "q_issue",
+   "type": "question",
+   "title": "What went wrong?",
+   "x": 720,
+   "y": 40,
+   "store": "issue",
+   "text": {
+    "en": "What is the problem?",
+    "hi": "समस्या क्या है?",
+    "gu": "સમસ્યા શું છે?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "damaged",
+      "label": {
+       "en": "Damaged or wrong",
+       "hi": "खराब या गलत",
+       "gu": "ખરાબ અથવા ખોટું"
+      }
+     },
+     {
+      "value": "late",
+      "label": {
+       "en": "Late delivery",
+       "hi": "देर से डिलीवरी",
+       "gu": "મોડી ડિલિવરી"
+      }
+     },
+     {
+      "value": "other",
+      "label": {
+       "en": "Something else",
+       "hi": "कुछ और",
+       "gu": "બીજું કંઈ"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "q_details",
+   "type": "question",
+   "title": "The details",
+   "x": 1060,
+   "y": 40,
+   "store": "details",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Please describe the problem in a few words.",
+    "hi": "कृपया समस्या कुछ शब्दों में बताएं।",
+    "gu": "કૃપા કરીને સમસ્યા થોડા શબ્દોમાં જણાવો."
+   }
+  },
+  {
+   "id": "q_photo",
+   "type": "question",
+   "title": "A photo (optional)",
+   "x": 1400,
+   "y": 40,
+   "store": "photo",
+   "input": {
+    "kind": "text"
+   },
+   "validate": {
+    "type": "file"
+   },
+   "text": {
+    "en": "Please send a photo of the problem, or type *skip*.",
+    "hi": "कृपया समस्या की फोटो भेजें, या *skip* लिखें।",
+    "gu": "કૃપા કરીને સમસ્યાનો ફોટો મોકલો, અથવા *skip* લખો."
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: complaint",
+   "x": 1740,
+   "y": 40,
+   "tags": [
+    "complaint"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "We have it",
+   "x": 2080,
+   "y": 40,
+   "text": {
+    "en": "Thank you. We have noted your complaint about order {order}. A person from our team will reply here.",
+    "hi": "धन्यवाद। ऑर्डर {order} के बारे में आपकी शिकायत दर्ज हो गई है। हमारी टीम का एक व्यक्ति यहीं जवाब देगा।",
+    "gu": "આભાર. ઓર્ડર {order} વિશે તમારી ફરિયાદ નોંધાઈ ગઈ છે. અમારી ટીમની એક વ્યક્તિ અહીં જવાબ આપશે."
+   }
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 2420,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 2760,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "find_orders",
+   "port": "found",
+   "to": "pick_so"
+  },
+  {
+   "id": "e3",
+   "from": "find_orders",
+   "port": "none",
+   "to": "q_order"
+  },
+  {
+   "id": "e4",
+   "from": "pick_so",
+   "port": "next",
+   "to": "q_issue"
+  },
+  {
+   "id": "e5",
+   "from": "pick_so",
+   "port": "default",
+   "to": "q_issue"
+  },
+  {
+   "id": "e6",
+   "from": "pick_so",
+   "port": "empty",
+   "to": "q_order"
+  },
+  {
+   "id": "e7",
+   "from": "q_order",
+   "port": "next",
+   "to": "q_issue"
+  },
+  {
+   "id": "e8",
+   "from": "q_issue",
+   "port": "opt:damaged",
+   "to": "q_details"
+  },
+  {
+   "id": "e9",
+   "from": "q_issue",
+   "port": "opt:late",
+   "to": "q_details"
+  },
+  {
+   "id": "e10",
+   "from": "q_issue",
+   "port": "opt:other",
+   "to": "q_details"
+  },
+  {
+   "id": "e11",
+   "from": "q_details",
+   "port": "next",
+   "to": "q_photo"
+  },
+  {
+   "id": "e12",
+   "from": "q_photo",
+   "port": "next",
+   "to": "tag"
+  },
+  {
+   "id": "e13",
+   "from": "q_photo",
+   "port": "invalid",
+   "to": "tag"
+  },
+  {
+   "id": "e14",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e15",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_support"
+  }
+ ]
+}

@@ -41,6 +41,9 @@ export default function WorkflowEditor() {
   const [dirty, setDirty] = useState(false);
   const [viewLive, setViewLive] = useState(false);
   const [testing, setTesting] = useState(false);
+  // the test chat's path through the canvas: steps it passed, and the one waiting for an answer
+  const [testTrail, setTestTrail] = useState<string[]>([]);
+  const [testNow, setTestNow] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [showIssues, setShowIssues] = useState(true);
   const [q, setQ] = useState("");
@@ -169,6 +172,7 @@ export default function WorkflowEditor() {
     const n = blankNode(kind, spot.x, spot.y);
     change({ ...cur, nodes: [...cur.nodes, n], start: cur.nodes.length ? cur.start : n.id });
     setSelected(n.id);
+    window.setTimeout(() => canvas.current?.reveal(n.id), 80);
   }, [viewLive, preview, change]);
 
   const duplicateNode = useCallback((id: string) => {
@@ -185,6 +189,7 @@ export default function WorkflowEditor() {
     };
     change({ ...cur, nodes: [...cur.nodes, copy] });
     setSelected(copy.id);
+    window.setTimeout(() => canvas.current?.reveal(copy.id), 80);
   }, [change, viewLive]);
 
   // Keyboard, as in WATI and every editor: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), Ctrl+D to duplicate.
@@ -365,7 +370,11 @@ export default function WorkflowEditor() {
   const select = useCallback((id: string | null) => {
     if (preview) return;  // an AI preview is looked at, not edited: apply it first
     setSelected(id);
-    if (id) setShowStart(false);
+    if (id) {
+      setShowStart(false);
+      // the step panel opens on the right and can cover the step itself: bring it into view
+      window.setTimeout(() => canvas.current?.reveal(id), 80);
+    }
   }, [preview]);
 
   const toggleLive = async () => {
@@ -451,7 +460,7 @@ export default function WorkflowEditor() {
         <Link to="/workflows" className={iconBtn} title="Back to workflows" aria-label="Back to workflows">
           <ArrowLeft className="w-4 h-4" />
         </Link>
-        <div className="min-w-0 flex-1 max-w-[16rem] mr-2">
+        <div className="min-w-[9rem] w-52 xl:w-72 shrink mr-2">
           <EditableTitle title={wf.title} onSave={rename} />
           <div className="text-[11px] text-slate-500 leading-tight truncate">
             {wf.published_version
@@ -525,7 +534,9 @@ export default function WorkflowEditor() {
             title="How customers reach this workflow: keywords, a main-menu row, new numbers">
             <Zap className="w-4 h-4" /> Start
           </button>
-          <button className="btn-ghost !h-8" onClick={() => setTesting(true)}>
+          <button className={testing ? "btn-primary !h-8" : "btn-ghost !h-8"}
+            onClick={() => { setTesting((v) => !v); setSelected(null); setShowStart(false); }}
+            title="Try it as a customer, beside the canvas - nothing is sent to WhatsApp">
             <Play className="w-4 h-4" /> Test
           </button>
           <button className="btn-primary !h-8" disabled={fails > 0 || publishing || !!preview} onClick={publish}
@@ -617,14 +628,16 @@ export default function WorkflowEditor() {
               <button className="rounded-full px-2 py-0.5 hover:bg-violet-500" onClick={() => showPreview(null)}>Discard</button>
             </div>
           )}
-          {!node && !locked && (
-            <div className="absolute top-3 left-3 z-10 pointer-events-none text-[11px] text-slate-500 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5 shadow-card">
-              Select a step to edit it. A hollow red dot is an exit that leads nowhere.
+          {!node && !locked && !testing && (
+            <div className="absolute top-3 left-3 z-10 pointer-events-none text-[11px] text-slate-500 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5 shadow-card max-w-md">
+              Click a step to edit it. To connect two steps, drag from a dot on the right of one onto the other.
+              Select a step or a line and press Delete to remove it. A hollow red dot is an exit that leads nowhere.
             </div>
           )}
           <Canvas doc={shown} lang={viewLang} issues={preview ? preview.issues : viewLive ? [] : issues} selected={selected}
             readOnly={locked} onSelect={select} onChange={change}
-            onDropNode={(kind, at) => addNode(kind, at)} onReady={onReady} />
+            onDropNode={(kind, at) => addNode(kind, at)} onReady={onReady}
+            trail={testing ? testTrail : undefined} current={testing ? testNow : null} />
         </div>
 
         {/* ---------- properties: only when a step is selected, so the canvas gets the room otherwise ---------- */}
@@ -641,9 +654,19 @@ export default function WorkflowEditor() {
             <StartPanel doc={shown} wfKey={key} live={!!wf.live} readOnly={locked} onChange={change} onClose={() => setShowStart(false)} />
           </aside>
         ) : null}
+        {/* the test chat sits beside the canvas; kept mounted while a step is open, so the test goes on */}
+        {testing && (
+          <aside className={`w-[400px] shrink-0 border-l border-slate-200 bg-white flex flex-col min-h-0 ${node || showStart ? "hidden" : ""}`}>
+            <Simulator wfKey={key} title={wf.title} hasPublished={!!wf.published_doc}
+              steps={Object.fromEntries(doc.nodes.map((n) => [n.id, n.title || n.type]))}
+              onTrail={(t, now) => { setTestTrail(t); setTestNow(now); }}
+              onStep={(id) => canvas.current?.reveal(id)}
+              onClose={() => setTesting(false)} />
+          </aside>
+        )}
         {/* kept mounted while a step or Start is open, so a build in progress is not lost */}
         {showAi && (
-          <aside className={`w-[380px] shrink-0 border-l border-slate-200 bg-white overflow-y-auto ${node || showStart ? "hidden" : ""}`}>
+          <aside className={`w-[380px] shrink-0 border-l border-slate-200 bg-white overflow-y-auto ${node || showStart || testing ? "hidden" : ""}`}>
             <AiPanel wfKey={key} doc={doc} preview={preview} seed={aiSeed}
               onStart={() => { aiBase.current = docRef.current; }}
               onPreview={showPreview} onApply={applyPreview} onClose={() => setShowAi(false)} />
@@ -711,7 +734,6 @@ export default function WorkflowEditor() {
         )}
       </div>
 
-      {testing && <Simulator wfKey={key} title={wf.title} hasPublished={!!wf.published_doc} onClose={() => setTesting(false)} />}
     </div>
   );
 }

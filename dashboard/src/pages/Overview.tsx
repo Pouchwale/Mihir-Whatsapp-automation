@@ -1,17 +1,41 @@
 import { useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api } from "../api";
-import { Badge, ErrorBox, Stat, ago, fmt, usePoll } from "../ui";
+import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { api, type ConversationRow, type HandoverInfo, type InsightFilters } from "../api";
+import { AssignBox, ChatPanel, Who } from "../conversation";
+import { Badge, Empty, ErrorBox, OUTCOME_TONE, Stat, ago, fmt, usePoll } from "../ui";
 
+// PouchWale colours: blue = the conversation moving, pink = workflows and people, yellow = waiting on
+// the customer, orange = something went wrong, green = the status reached them, ink greys = routine.
 const OUTCOME_COLORS: Record<string, string> = {
-  status_delivered: "#059669", welcome: "#94a3b8", ask_language: "#64748b", menu: "#2563eb", contact: "#0891b2", ask_so: "#3b82f6", ask_fg: "#7c3aed", confirm: "#d97706",
-  not_found: "#f59e0b", verify_failed: "#e11d48", mismatch: "#be123c", service_down: "#991b1b", rate_limited: "#6b7280", bye: "#a3a3a3", custom: "#0ea5e9",
+  status_delivered: "#059669", welcome: "#9A9A95", ask_language: "#6B6B67", menu: "#149EDA", contact: "#0E7BAB",
+  ask_so: "#3BB1E2", ask_fg: "#FE4587", confirm: "#D9C92A", not_found: "#F3E33F", verify_failed: "#FF561D",
+  mismatch: "#DB3E0B", service_down: "#8A2706", rate_limited: "#4A4A4A", bye: "#C9C9C4", custom: "#9CD9EE",
+  workflow: "#D52A6C", workflow_ai: "#FF8DB5", agent: "#A81E53", with_agent: "#FFB5D1", repeat_stopped: "#FF8C64",
 };
+const RANGES: [string, number][] = [["Today", 1], ["7 days", 7], ["30 days", 30], ["90 days", 90]];
+const LANGUAGE_NAMES: Record<string, string> = { en: "English", hi: "हिंदी", gu: "ગુજરાતી", "?": "not chosen yet" };
 
+/** The whole point of this page: every number is one row, and you can ask it anything. */
 export default function Overview() {
-  const { data, error, reload } = usePoll(() => api.overview(), 5000);
+  const [filters, setFilters] = useState<InsightFilters>({ days: 7, sort: "recent", limit: 50, offset: 0 });
+  const [search, setSearch] = useState("");
+  const ins = usePoll(() => api.insights(filters), 15000, [JSON.stringify(filters)]);
+  const ov = usePoll(() => api.overview(), 15000);
+  const people = usePoll(() => api.handovers(), 15000);
+  const team = usePoll(() => api.team(), 60000);
+  const [sel, setSel] = useState<string | null>(null);
+  const [assign, setAssign] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+
+  /** Any change to a filter starts the list again from the top - page 3 of the old filter is nobody's answer. */
+  const set = (patch: InsightFilters) => setFilters((f) => ({ ...f, offset: 0, ...patch }));
+  const clear = () => { setSearch(""); setFilters({ days: filters.days, date_from: filters.date_from, date_to: filters.date_to, sort: "recent", limit: 50, offset: 0 }); };
+  const active = ["q", "answered", "outcome", "language", "known", "handover", "workflow", "delivered", "problems"]
+    .filter((k) => (filters as Record<string, unknown>)[k]).length;
+
+  const heldBy = (phone: string): HandoverInfo | null => (people.data ?? []).find((p) => p.phone === phone) ?? null;
+  const refresh = async () => { await ins.reload(); await people.reload(); };
 
   const run = async (label: string, fn: () => Promise<{ ok: boolean; accepted: number; rejected: number; error: string | null }>) => {
     setBusy(label);
@@ -19,7 +43,7 @@ export default function Overview() {
     try {
       const r = await fn();
       setMsg(`${label}: ${r.ok ? "OK" : "FAILED"} — accepted ${r.accepted}, rejected ${r.rejected}${r.error ? ` — ${r.error}` : ""}`);
-      reload();
+      await ov.reload();
     } catch (e) {
       setMsg(`${label}: ${(e as Error).message}`);
     } finally {
@@ -27,64 +51,117 @@ export default function Overview() {
     }
   };
 
-  if (error) return <ErrorBox msg={error} />;
-  if (!data) return <div className="text-slate-500">Loading…</div>;
-  const h = data.health;
-  const c = data.counts;
+  const download = async () => {
+    setBusy("csv");
+    try {
+      const blob = await api.insightsCsv(filters);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `conversations-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (ins.error || ov.error) return <ErrorBox msg={ins.error || ov.error} />;
+  if (!ins.data || !ov.data) return <div className="text-slate-500">Loading…</div>;
+  const t = ins.data.totals;
+  const h = ov.data.health;
+  const c = ov.data.counts;
+  const filtered = t.kept !== t.people;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-semibold">Overview</h1>
-        <div className="ml-auto flex gap-2">
-          <button className="btn-ghost" disabled={!!busy} onClick={() => run("Import customers", () => api.importCustomers())}>{busy === "Import customers" ? "Importing…" : "Import customers now"}</button>
-          <button className="btn-primary" disabled={!!busy} onClick={() => run("Refresh orders", () => api.refreshOrders())}>{busy === "Refresh orders" ? "Refreshing…" : "Refresh orders now"}</button>
+        <h1 className="page-title">Overview</h1>
+        <div className="flex flex-wrap items-center gap-1 ml-2">
+          {RANGES.map(([label, days]) => (
+            <button key={days} onClick={() => set({ days, date_from: "", date_to: "" })}
+              className={`btn text-xs ${filters.days === days && !filters.date_from ? "bg-brand-600 text-white border-brand-600" : "bg-white border-slate-300"}`}>
+              {label}
+            </button>
+          ))}
+          <input type="date" className="input text-xs !h-8" value={filters.date_from ?? ""} aria-label="From date"
+            onChange={(e) => set({ date_from: e.target.value })} />
+          <span className="text-xs text-slate-400">to</span>
+          <input type="date" className="input text-xs !h-8" value={filters.date_to ?? ""} aria-label="To date"
+            onChange={(e) => set({ date_to: e.target.value })} />
+        </div>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <button className="btn-ghost" disabled={!!busy} onClick={() => run("Import customers", () => api.importCustomers())}>
+            {busy === "Import customers" ? "Importing…" : "Import customers now"}
+          </button>
+          <button className="btn-primary" disabled={!!busy} onClick={() => run("Refresh orders", () => api.refreshOrders())}>
+            {busy === "Refresh orders" ? "Refreshing…" : "Refresh orders now"}
+          </button>
         </div>
       </div>
       {msg && <div className="rounded-lg bg-slate-100 text-sm px-3 py-2">{msg}</div>}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-        <Stat label="API / DB" value={h.db ? "Up" : "Down"} tone={h.db ? "green" : "red"} sub={`mode ${h.mode}`} />
-        <Stat label="Customers" value={c.customers} sub={`sync ${ago(h.last_customer_sync)}`} />
+      {/* ---- who wrote in, and who answered them ---- */}
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+        <Pick label="Customers who wrote in" value={t.people} sub={`${t.messages_in} in · ${t.messages_out} out`}
+          on={!filters.answered && !filters.handover} onClick={() => set({ answered: "", handover: "", known: "", delivered: "", problems: "" })} />
+        <Pick label="Bot handled it alone" value={t.bot_only} sub="no person, no workflow"
+          on={filters.answered === "bot"} onClick={() => set({ answered: filters.answered === "bot" ? "" : "bot" })} />
+        <Pick label="Went to a person" value={t.with_person} sub={`${t.with_person_now} still open`} tone={t.with_person ? "violet" : undefined}
+          on={filters.answered === "person"} onClick={() => set({ answered: filters.answered === "person" ? "" : "person" })} />
+        <Pick label="Through a workflow" value={t.with_workflow} sub={`${ins.data.workflows.length} workflow(s) used`}
+          on={filters.answered === "workflow"} onClick={() => set({ answered: filters.answered === "workflow" ? "" : "workflow" })} />
+        <Pick label="Got an order status" value={t.delivered} sub="statuses delivered" tone="green"
+          on={filters.delivered === "yes"} onClick={() => set({ delivered: filters.delivered === "yes" ? "" : "yes" })} />
+        <Pick label="Hit a problem" value={t.problems} sub="not found / not verified" tone={t.problems ? "amber" : undefined}
+          on={filters.problems === "yes"} onClick={() => set({ problems: filters.problems === "yes" ? "" : "yes" })} />
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+        <Pick label="Not in your customer list" value={t.unknown_numbers} sub={`${t.signed_up} signed up in a workflow`}
+          on={filters.known === "no"} onClick={() => set({ known: filters.known === "no" ? "" : "no" })} />
+        <Pick label="With a person right now" value={t.with_person_now} sub="bot is quiet for these"
+          on={filters.handover === "now"} onClick={() => set({ handover: filters.handover === "now" ? "" : "now" })} />
+        <Pick label="Sent a voice note" value={t.voice} sub="in this range" />
+        <Stat label="Active sessions" value={c.active_sessions} sub={`within ${ins.data.session_timeout_min} min`} />
+        <Stat label="Customers on file" value={c.customers} sub={`sync ${ago(h.last_customer_sync)}`} />
         <Stat label="Orders cached" value={c.orders} sub={`${c.distinct_so} SO · ${ago(h.orders_fetched_at)}`} tone={h.orders_stale ? "amber" : undefined} />
-        <Stat label="Active sessions" value={c.active_sessions} sub="within timeout window" />
-        <Stat label="Name mismatches" value={c.mismatches} tone={c.mismatches ? "amber" : undefined} />
-        <Stat label="Queue" value={c.queued} sub={c.failed_queue ? `${c.failed_queue} failed` : "no failures"} tone={c.failed_queue ? "red" : undefined} />
-        <Stat label="Orders cache" value={h.orders_stale ? "STALE" : "Fresh"} tone={h.orders_stale ? "red" : "green"} sub={`refresh every ${data.config.order_refresh_minutes} min`} />
       </div>
 
+      {/* ---- charts ---- */}
       <div className="grid lg:grid-cols-3 gap-4">
         <div className="card lg:col-span-2">
-          <div className="font-medium mb-2">Messages per day (last 14 days)</div>
+          <div className="font-medium mb-2">Who answered, day by day</div>
           <div className="h-64">
             <ResponsiveContainer>
-              <LineChart data={data.messages_per_day}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <BarChart data={ins.data.per_day}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E2DE" />
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Legend />
-                <Line type="monotone" dataKey="in" name="Inbound" stroke="#2563eb" strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="out" name="Outbound" stroke="#059669" strokeWidth={2} dot={false} />
-              </LineChart>
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Bar dataKey="in" name="Customer messages" fill="#F3E33F" />
+                <Bar dataKey="bot" name="Bot replies" stackId="out" fill="#149EDA" />
+                <Bar dataKey="workflow" name="Workflow replies" stackId="out" fill="#FE4587" />
+                <Bar dataKey="person" name="Your team's replies" stackId="out" fill="#FF561D" />
+              </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
         <div className="card">
-          <div className="font-medium mb-2">Reply outcomes (14 days)</div>
+          <div className="font-medium mb-2">What the replies were</div>
           <div className="h-64">
-            {data.outcomes.length === 0 ? (
-              <div className="text-sm text-slate-500 pt-20 text-center">No replies yet — try Test chat.</div>
+            {ins.data.outcomes.length === 0 ? (
+              <div className="text-sm text-slate-500 pt-20 text-center">No replies in this range.</div>
             ) : (
               <ResponsiveContainer>
                 <PieChart>
-                  <Pie data={data.outcomes} dataKey="count" nameKey="outcome" innerRadius={50} outerRadius={85} paddingAngle={2}>
-                    {data.outcomes.map((o) => (
-                      <Cell key={o.outcome} fill={OUTCOME_COLORS[o.outcome] || "#94a3b8"} />
-                    ))}
+                  <Pie data={ins.data.outcomes} dataKey="count" nameKey="outcome" innerRadius={45} outerRadius={80} paddingAngle={2}>
+                    {ins.data.outcomes.map((o) => <Cell key={o.outcome} fill={OUTCOME_COLORS[o.outcome] || "#9A9A95"} />)}
                   </Pie>
                   <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
                 </PieChart>
               </ResponsiveContainer>
             )}
@@ -92,55 +169,163 @@ export default function Overview() {
         </div>
       </div>
 
+      {/* ---- three ways to slice the same people ---- */}
       <div className="grid lg:grid-cols-3 gap-4">
-        <div className="card">
-          <div className="font-medium mb-2">Outcome counts</div>
-          <div className="h-48">
-            <ResponsiveContainer>
-              <BarChart data={data.outcomes} layout="vertical" margin={{ left: 40 }}>
-                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="outcome" width={90} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count">
-                  {data.outcomes.map((o) => (
-                    <Cell key={o.outcome} fill={OUTCOME_COLORS[o.outcome] || "#94a3b8"} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+        <Slice title="By workflow" rows={ins.data.workflows.map((w) => ({ key: w.key, label: w.title, people: w.people }))}
+          empty="No workflow answered anyone in this range." active={filters.workflow}
+          onPick={(k) => set({ workflow: filters.workflow === k ? "" : k })} />
+        <Slice title="By person on your team" rows={ins.data.team.map((p) => ({ key: p.key, label: p.key, people: p.people }))}
+          empty="No chat was given to a person in this range." active={filters.q}
+          onPick={(k) => { setSearch(k); set({ q: filters.q === k ? "" : k }); }} />
+        <Slice title="By language" rows={ins.data.languages.map((l) => ({ key: l.key, label: LANGUAGE_NAMES[l.key] || l.key, people: l.people }))}
+          empty="Nobody yet." active={filters.language}
+          onPick={(k) => set({ language: filters.language === k ? "" : k })} />
+      </div>
+
+      {/* ---- the conversations themselves ---- */}
+      <div className="card p-0">
+        <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+          <div className="font-medium text-sm">Conversations</div>
+          <div className="text-xs text-slate-500">
+            {filtered ? `${t.kept} of ${t.people} numbers match` : `${t.people} numbers`} · {fmt(ins.data.range.from)} → {fmt(ins.data.range.to)}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            {active > 0 && <button className="btn-ghost text-xs" onClick={clear}>Clear {active} filter{active === 1 ? "" : "s"}</button>}
+            <button className="btn-ghost text-xs" disabled={busy === "csv"} onClick={() => void download()}>
+              {busy === "csv" ? "Preparing…" : "Download CSV"}
+            </button>
           </div>
         </div>
+
+        <div className="flex flex-wrap gap-2 px-4 pb-3 border-b border-slate-100">
+          <form onSubmit={(e) => { e.preventDefault(); set({ q: search.trim() }); }}>
+            <input className="input text-sm !h-8 w-56" placeholder="Search number, customer, person…" aria-label="Search conversations"
+              value={search} onChange={(e) => setSearch(e.target.value)} onBlur={() => set({ q: search.trim() })} />
+          </form>
+          <Choose label="Answered by" value={filters.answered ?? ""} onChange={(v) => set({ answered: v })}
+            options={[["", "anyone"], ["bot", "the bot only"], ["workflow", "a workflow"], ["person", "a person"], ["ai", "AI (in a workflow)"], ["none", "nobody yet"]]} />
+          <Choose label="Ended with" value={filters.outcome ?? ""} onChange={(v) => set({ outcome: v })}
+            options={[["", "anything"], ...ins.data.outcomes.map((o) => [o.outcome, `${o.outcome} (${o.count})`] as [string, string])]} />
+          <Choose label="Customer" value={filters.known ?? ""} onChange={(v) => set({ known: v })}
+            options={[["", "everyone"], ["yes", "in your customer list"], ["no", "not in your list"]]} />
+          <Choose label="Hand-over" value={filters.handover ?? ""} onChange={(v) => set({ handover: v })}
+            options={[["", "any"], ["now", "with a person now"], ["never", "never left the bot"]]} />
+          <Choose label="Language" value={filters.language ?? ""} onChange={(v) => set({ language: v })}
+            options={[["", "any"], ...ins.data.languages.map((l) => [l.key, LANGUAGE_NAMES[l.key] || l.key] as [string, string])]} />
+          <Choose label="Workflow" value={filters.workflow ?? ""} onChange={(v) => set({ workflow: v })}
+            options={[["", "any"], ...ins.data.workflows.map((w) => [w.key, w.title] as [string, string])]} />
+          <Choose label="Sort" value={filters.sort ?? "recent"} onChange={(v) => set({ sort: v })}
+            options={[["recent", "newest first"], ["oldest", "oldest first"], ["messages", "most messages"], ["delivered", "most statuses"], ["name", "by customer name"]]} />
+        </div>
+
+        <div className="overflow-auto">
+          {ins.data.rows.length === 0 ? (
+            <Empty>{filtered ? "No conversation matches these filters." : "Nobody wrote in during this range."}</Empty>
+          ) : (
+            <table className="w-full">
+              <thead>
+                <tr>
+                  <th className="th">Phone</th><th className="th">Customer</th><th className="th">Who answered</th>
+                  <th className="th">Messages</th><th className="th">Statuses</th><th className="th">Workflow</th>
+                  <th className="th">Lang</th><th className="th">First</th><th className="th">Last</th><th className="th"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {ins.data.rows.map((r) => (
+                  <tr key={r.phone} className="cursor-pointer hover:bg-slate-50" onClick={() => setSel(r.phone)}
+                    title={`Open the chat with ${r.phone}`}>
+                    <td className="td font-mono text-xs">{r.phone}</td>
+                    <td className="td text-sm">
+                      {r.name || <span className="text-rose-600">not in your list</span>}
+                      {r.signed_up && <span className="ml-1 text-[10px] text-slate-400">signed up</span>}
+                    </td>
+                    <td className="td text-xs"><AnsweredBy row={r} held={heldBy(r.phone)} /></td>
+                    <td className="td text-xs">{r.inbound} in · {r.outbound} out{r.voice ? <span className="text-slate-400"> · 🎤{r.voice}</span> : null}</td>
+                    <td className="td text-xs">
+                      {r.delivered ? <Badge tone="green">{r.delivered}</Badge> : <span className="text-slate-400">—</span>}
+                      {r.problems ? <Badge tone="amber">{r.problems} problem{r.problems === 1 ? "" : "s"}</Badge> : null}
+                    </td>
+                    <td className="td text-xs">{r.workflow_titles.join(", ") || <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-xs">{r.language || "—"}</td>
+                    <td className="td text-xs text-slate-500" title={fmt(r.first_at)}>{ago(r.first_at)}</td>
+                    <td className="td text-xs text-slate-500" title={fmt(r.last_at)}>
+                      {ago(r.last_at)}
+                      {r.last_outcome && <div><Badge tone={OUTCOME_TONE[r.last_outcome]}>{r.last_outcome}</Badge></div>}
+                    </td>
+                    <td className="td text-right text-xs text-brand-700">Open chat</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        {(filters.offset ?? 0) > 0 || t.kept > (filters.offset ?? 0) + ins.data.shown ? (
+          <div className="flex items-center gap-2 px-4 py-2 border-t border-slate-100 text-xs">
+            <button className="btn-ghost text-xs" disabled={!filters.offset}
+              onClick={() => setFilters((f) => ({ ...f, offset: Math.max(0, (f.offset ?? 0) - (f.limit ?? 50)) }))}>Previous</button>
+            <span className="text-slate-500">
+              {(filters.offset ?? 0) + 1}–{(filters.offset ?? 0) + ins.data.shown} of {t.kept}
+            </span>
+            <button className="btn-ghost text-xs" disabled={t.kept <= (filters.offset ?? 0) + ins.data.shown}
+              onClick={() => setFilters((f) => ({ ...f, offset: (f.offset ?? 0) + (f.limit ?? 50) }))}>Next</button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* ---- the machinery behind it ---- */}
+      <div className="grid lg:grid-cols-3 gap-4">
         <div className="card">
-          <div className="font-medium mb-2">Last sync runs</div>
+          <div className="font-medium mb-2">Data and health</div>
+          <div className="space-y-1 text-sm">
+            <Line label="Database" value={h.db ? "up" : "down"} tone={h.db ? "green" : "red"} />
+            <Line label="Orders cache" value={h.orders_stale ? "stale" : "fresh"} tone={h.orders_stale ? "red" : "green"}
+              note={`refresh every ${ov.data.config.order_refresh_minutes} min`} />
+            <Line label="Queue" value={String(c.queued)} tone={c.failed_queue ? "red" : undefined}
+              note={c.failed_queue ? `${c.failed_queue} failed` : "no failures"} />
+            <Line label="Name mismatches" value={String(c.mismatches)} tone={c.mismatches ? "amber" : undefined} />
+          </div>
+          <div className="font-medium mt-4 mb-1">Last sync runs</div>
           {(["customers", "orders"] as const).map((k) => {
-            const r = data.last_runs[k];
+            const r = ov.data!.last_runs[k];
             return (
-              <div key={k} className="py-2 border-b border-slate-100 last:border-0 text-sm">
+              <div key={k} className="py-1.5 border-b border-slate-100 last:border-0 text-sm">
                 <div className="flex items-center gap-2">
                   <span className="capitalize font-medium">{k}</span>
                   {r ? <Badge tone={r.ok ? "green" : "red"}>{r.ok ? "ok" : "failed"}</Badge> : <Badge>never</Badge>}
                   <span className="ml-auto text-slate-500 text-xs">{r ? fmt(r.finished_at) : ""}</span>
                 </div>
-                {r && <div className="text-xs text-slate-500 mt-1">{r.source} · {r.accepted} accepted, {r.rejected} rejected{r.error ? ` · ${r.error}` : ""}</div>}
+                {r && <div className="text-xs text-slate-500 mt-0.5">{r.accepted} accepted, {r.rejected} rejected{r.error ? ` · ${r.error}` : ""}</div>}
               </div>
             );
           })}
-          <div className="font-medium mt-4 mb-1">Scheduled jobs</div>
-          {data.jobs.map((j) => (
+        </div>
+        <div className="card">
+          <div className="font-medium mb-2">Scheduled jobs</div>
+          {ov.data.jobs.map((j) => (
             <div key={j.id} className="text-xs text-slate-600 flex gap-2 py-0.5">
               <span className="font-mono">{j.id}</span>
               <span className="ml-auto">{j.next_run ? `next ${ago(j.next_run).replace(" ago", "")}` : "—"}</span>
             </div>
           ))}
+          <div className="font-medium mt-4 mb-1">Integrations</div>
+          <div className="flex flex-wrap gap-1">
+            <Badge tone={ov.data.config.wati_mocked ? "amber" : "green"}>WATI {ov.data.config.wati_mocked ? "mocked" : "live"}</Badge>
+            <Badge tone={ov.data.config.openai ? (ov.data.config.openai_paused ? "amber" : "green") : "slate"}>
+              OpenAI {ov.data.config.openai ? (ov.data.config.openai_paused ? "failing — using regex" : "on") : "regex fallback"}
+            </Badge>
+            <Badge tone={ov.data.config.groq ? "green" : "slate"}>Groq {ov.data.config.groq ? "on" : "off"}</Badge>
+            <Badge tone={ov.data.config.dropbox ? "green" : "slate"}>Dropbox {ov.data.config.dropbox ? "on" : "local file"}</Badge>
+            <Badge tone="blue">orders: {String(ov.data.config.orders_source)}</Badge>
+          </div>
         </div>
         <div className="card">
           <div className="font-medium mb-2">Recent alerts</div>
-          {data.alerts.length === 0 ? (
+          {ov.data.alerts.length === 0 ? (
             <div className="text-sm text-slate-500">None since start.</div>
           ) : (
             <div className="space-y-2 max-h-72 overflow-auto">
-              {[...data.alerts].reverse().map((a, i) => (
-                <div key={i} className="text-xs border-l-2 pl-2" style={{ borderColor: a.level === "error" ? "#e11d48" : "#f59e0b" }}>
+              {[...ov.data.alerts].reverse().map((a, i) => (
+                <div key={i} className="text-xs border-l-2 pl-2" style={{ borderColor: a.level === "error" ? "#FF561D" : "#D9C92A" }}>
                   <div className="font-medium">{a.title}</div>
                   <div className="text-slate-500 whitespace-pre-wrap break-words">{a.detail.slice(0, 300)}</div>
                   <div className="text-slate-400">{fmt(a.at)}</div>
@@ -148,18 +333,90 @@ export default function Overview() {
               ))}
             </div>
           )}
-          <div className="font-medium mt-4 mb-1">Integrations</div>
-          <div className="flex flex-wrap gap-1">
-            <Badge tone={data.config.wati_mocked ? "amber" : "green"}>WATI {data.config.wati_mocked ? "mocked" : "live"}</Badge>
-            <Badge tone={data.config.openai ? (data.config.openai_paused ? "amber" : "green") : "slate"}>
-              OpenAI {data.config.openai ? (data.config.openai_paused ? "failing — using regex" : "on") : "regex fallback"}
-            </Badge>
-            <Badge tone={data.config.groq ? "green" : "slate"}>Groq STT {data.config.groq ? "on" : "fixture"}</Badge>
-            <Badge tone={data.config.dropbox ? "green" : "slate"}>Dropbox {data.config.dropbox ? "on" : "local file"}</Badge>
-            <Badge tone="blue">orders: {String(data.config.orders_source)}</Badge>
-          </div>
         </div>
       </div>
+
+      {sel && (
+        <ChatPanel phone={sel} held={heldBy(sel)} onClose={() => setSel(null)}
+          onAssign={() => setAssign(sel)} onChanged={refresh} />
+      )}
+      {assign && (
+        <AssignBox phone={assign} current={heldBy(assign)} team={team.data ?? []} onClose={() => setAssign(null)}
+          onDone={async (warning) => { if (warning) setMsg(warning); await refresh(); await team.reload(); }} />
+      )}
+    </div>
+  );
+}
+
+/** A number that is also a filter: press it and the list below shows exactly those people. */
+function Pick({ label, value, sub, tone, on, onClick }: {
+  label: string; value: number; sub?: string; tone?: string; on?: boolean; onClick?: () => void;
+}) {
+  const inner = <Stat label={label} value={value} sub={sub} tone={tone === "violet" ? undefined : tone} />;
+  if (!onClick) return inner;
+  return (
+    <button type="button" onClick={onClick} aria-pressed={!!on} title={`Show only these in the list below`}
+      className={`text-left rounded-xl transition ${on ? "ring-2 ring-brand-500" : "hover:ring-2 hover:ring-slate-200"}`}>
+      {inner}
+    </button>
+  );
+}
+
+function Slice({ title, rows, empty, active, onPick }: {
+  title: string; rows: { key: string; label: string; people: number }[]; empty: string;
+  active?: string; onPick: (key: string) => void;
+}) {
+  return (
+    <div className="card">
+      <div className="font-medium mb-2 text-sm">{title}</div>
+      {rows.length === 0 ? (
+        <div className="text-xs text-slate-500">{empty}</div>
+      ) : (
+        <div className="space-y-1">
+          {rows.slice(0, 8).map((r) => (
+            <button key={r.key} type="button" onClick={() => onPick(r.key)}
+              className={`w-full flex items-center gap-2 rounded px-2 py-1 text-sm text-left hover:bg-slate-50 ${active === r.key ? "bg-brand-50 ring-1 ring-brand-300" : ""}`}>
+              <span className="truncate">{r.label}</span>
+              <span className="ml-auto text-xs text-slate-500">{r.people}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AnsweredBy({ row, held }: { row: ConversationRow; held: HandoverInfo | null }) {
+  if (held) return <Who info={held} />;
+  if (row.answered_by.length === 0) return <span className="text-amber-700">no reply yet</span>;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {row.answered_by.includes("bot") && <Badge tone="blue">bot</Badge>}
+      {row.answered_by.includes("workflow") && <Badge tone={row.ai ? "violet" : "blue"}>workflow{row.ai ? " + AI" : ""}</Badge>}
+      {row.answered_by.includes("person") && <Badge tone="violet">{row.assignee || "a person"}</Badge>}
+    </span>
+  );
+}
+
+function Choose({ label, value, onChange, options }: {
+  label: string; value: string; onChange: (v: string) => void; options: [string, string][];
+}) {
+  return (
+    <label className="flex items-center gap-1 text-xs text-slate-500">
+      {label}
+      <select className="input text-xs !h-8" value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+        {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function Line({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-slate-600">{label}</span>
+      <Badge tone={tone}>{value}</Badge>
+      {note && <span className="ml-auto text-xs text-slate-500">{note}</span>}
     </div>
   );
 }

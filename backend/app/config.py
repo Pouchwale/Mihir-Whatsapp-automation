@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from .columns import clean_custom
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = BACKEND_DIR / ".env"
 # .env is read once, when the first Settings object is built. Editing it while the server runs has no
@@ -24,6 +26,7 @@ DEFAULT_COLUMN_MAP = {
     "fg_item_code": "FG Item Code",
     "fg_description": "FG Description",
     "customer_name": "Customer Name",
+    "customer_code": "",  # off unless the PPC table has one; needed only to match orders by customer code
     "connection_status": "Connection Status",
     "real_status": "Real Status (PPC)",
 }
@@ -106,6 +109,11 @@ class Settings(BaseSettings):
     customers_col_code: str = "Customer Code"
     customers_col_name: str = "Customer Name"
     customers_col_contact: str = "Contact"
+    # Optional. When the SAP export lists one row per order, this is the SO column: those rows are
+    # merged into one customer, and the SO numbers on them become the orders that customer may ask
+    # about. Empty = the export is one row per customer, as before.
+    customers_col_so: str = ""
+    customers_custom_columns: Annotated[list[dict], NoDecode] = []
     customer_sync_cron: str = "10 6 * * *"
 
     # Orders source
@@ -125,8 +133,25 @@ class Settings(BaseSettings):
     # is a clear message rather than a crash at boot - on a hosted service that is a service that
     # never comes back up, over a value someone cleared in a web form.
     orders_column_map: Annotated[dict[str, str], NoDecode] = DEFAULT_COLUMN_MAP.copy()
+    # Columns of your own on top of the ones above ([{key, label, header}], see app/columns.py).
+    orders_custom_columns: Annotated[list[dict], NoDecode] = []
+    # How an order is known to be a customer's: the name on both sides byte-for-byte (the original
+    # rule), or the customer code on both sides. Code needs a code column in both data sets.
+    orders_match_by: Literal["name", "code"] = "name"
+    # Keep only rows whose column holds the ticked parts, e.g. Panels must include Front.
+    # Off when the column or the list is empty. any = at least one ticked part, all = every one.
+    orders_filter_column: str = ""
+    orders_filter_values: str = ""
+    orders_filter_mode: Literal["any", "all"] = "any"
     order_refresh_minutes: int = 5
     orders_stale_minutes: int = 30
+
+    # Backups: a copy of every import, as a file, wherever this points (see services/backup.py).
+    # Empty = no backups. Any folder the machine can write to, including a synced one (Google Drive,
+    # OneDrive), which then carries the copy off the server by itself.
+    backup_dir: str = ""
+    # How many files of EACH kind to keep there. 0 = keep everything.
+    backup_keep: int = 60
 
     # Session / limits
     # A new "window" starts after this much silence: the customer gets the greeting + language question again.
@@ -139,6 +164,8 @@ class Settings(BaseSettings):
     repeat_limit: int = 3
     # ...and what "stop" means: end the conversation, or quieten the bot and let your team take over.
     repeat_action: Literal["end", "person"] = "end"
+    # Bot OFFLINE: send = one short "our team will reply" note per conversation window; silent = nothing.
+    offline_reply: Literal["send", "silent"] = "send"
     fg_max_attempts: int = 2
     rate_limit_msgs: int = 20
     rate_limit_window_min: int = 10
@@ -153,6 +180,44 @@ class Settings(BaseSettings):
 
     # Alerts
     alert_slack_webhook: str = ""
+
+    # ---- Email: alerts to the addresses in System -> Alert emails, and the admin OTP fallback ----
+    # brevo / resend send over HTTPS (works on hosts that block mail ports); smtp is any mail server.
+    mail_provider: Literal["none", "brevo", "resend", "smtp"] = "none"
+    mail_from: str = ""
+    mail_from_name: str = "PouchWale Order Bot"
+    mail_api_key: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
+
+    # ---- Admin sign-in: one-time code ----
+    # whatsapp = a Meta-approved WATI authentication template, with email as the fallback when WhatsApp
+    # cannot deliver (WATI down must never lock every admin out). email = email only.
+    otp_channel: Literal["whatsapp", "email"] = "whatsapp"
+    otp_template_name: str = ""
+    otp_template_param: str = "1"  # the template's parameter that carries the code
+
+    # ---- Security ----
+    login_max_attempts: int = 5  # wrong passwords / codes in a row before the account locks
+    lockout_minutes: int = 15
+    session_idle_minutes: int = 30  # signed out after this long without using the dashboard
+    session_max_hours: int = 12  # and always after this long, however busy
+
+    # ---- Automatic recovery of failed imports ----
+    # Minutes to wait before each retry after a failed order / customer import ("1,3,5" = 3 retries).
+    import_retry_minutes: str = "1,3,5"
+
+    # ---- Off-site backups: Google Drive (a Shared Drive folder; see services/gdrive.py) ----
+    gdrive_service_account: str = ""  # the service account's JSON key, pasted whole
+    gdrive_folder_id: str = ""
+    db_backup_time: str = "02:00"  # every day, India time
+    db_backup_keep_days: int = 60
+
+    # ---- WATI live status: a light check this often when no message has proved the link lately ----
+    wati_probe_seconds: int = 60
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -203,6 +268,11 @@ class Settings(BaseSettings):
         if isinstance(v, dict):
             return {**DEFAULT_COLUMN_MAP, **{k: val for k, val in v.items() if k in DEFAULT_COLUMN_MAP}}
         return v
+
+    @field_validator("orders_custom_columns", "customers_custom_columns", mode="before")
+    @classmethod
+    def _parse_custom(cls, v):
+        return clean_custom(v, strict=False)
 
     # ---- derived ----
     @property

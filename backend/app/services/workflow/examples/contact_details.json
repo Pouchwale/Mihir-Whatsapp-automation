@@ -1,0 +1,100 @@
+{
+ "schema": 1,
+ "title": "Contact details (facility)",
+ "description": "How to reach the team and when. Edit the hours to match yours.",
+ "start": "again",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Contact details",
+     "hi": "संपर्क जानकारी",
+     "gu": "સંપર્ક માહિતી"
+    },
+    "group": "help",
+    "audience": "both",
+    "description": {
+     "en": "Phone, email and working hours",
+     "hi": "फोन, ईमेल और काम का समय",
+     "gu": "ફોન, ઇમેઇલ અને કામનો સમય"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 40,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "You can reach our team at {sys.support}.\nWorking hours: Monday to Saturday, 10 am to 7 pm.\n\nAnything else?",
+    "hi": "आप हमारी टीम से {sys.support} पर संपर्क कर सकते हैं।\nकाम का समय: सोमवार से शनिवार, सुबह 10 से शाम 7 बजे तक।\n\nऔर कुछ?",
+    "gu": "તમે અમારી ટીમનો {sys.support} પર સંપર્ક કરી શકો છો.\nકામનો સમય: સોમવારથી શનિવાર, સવારે 10 થી સાંજે 7 વાગ્યા સુધી.\n\nબીજું કંઈ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 380,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 380,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e2",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  }
+ ]
+}

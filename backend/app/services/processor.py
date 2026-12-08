@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 import traceback
 from dataclasses import dataclass
+from datetime import timedelta
 
 import structlog
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
-from ..models import MessageLog, utcnow
-from . import alerts, handover, intent, rate_limit, replies, repeat, stt
+from ..models import MessageLog, Session, utcnow
+from . import alerts, bot_mode, handover, intent, rate_limit, replies, repeat, stt
 from .menus import Options
 from .state_machine import get_or_create_session, step
+from .verify import find_customer
 from .wati import wati
 from .workflow import runtime as workflows
 
@@ -84,6 +87,39 @@ async def _log_out(db: AsyncSession, phone: str, text: str, outcome: str, step_a
     )
 
 
+async def _offline_note(db: AsyncSession, phone: str, text: str | None) -> str | None:
+    """Bot OFFLINE: one short "our team will reply" note per conversation window, never one per
+    message - the same once-only rule as the too-many-messages reply. A customer on the list is
+    greeted by name; a number that is not gets the new-number version. Nothing else happens: the
+    conversation does not move on, so it starts cleanly once the bot is Live again."""
+    settings = get_settings()
+    if settings.offline_reply != "send" or not phone:
+        return None
+    since = utcnow() - timedelta(minutes=settings.session_timeout_min)
+    already = await db.scalar(select(func.count(MessageLog.id)).where(
+        MessageLog.phone_e164 == phone, MessageLog.direction == "out", MessageLog.outcome == "bot_offline",
+        MessageLog.created_at >= since))
+    if already:
+        return None
+    customer = await find_customer(db, phone)
+    session = await db.get(Session, phone)
+    lang = (session.language if session is not None and session.lang_chosen and session.language in replies.LANGS
+            else intent.detect_language(text or "")) or "en"
+    if customer is not None:
+        reply = replies.build("bot_offline", replies.ReplyContext(support=settings.support_contact,
+                                                                  customer_name=customer.customer_name), lang)
+    else:
+        reply = replies.build("bot_offline_new", replies.ReplyContext(support=settings.support_contact), lang)
+    try:
+        with bot_mode.offline_notice():
+            await wati.send_text(phone, reply)
+    except Exception as e:  # noqa: BLE001 - the note is a courtesy; its failure must not look like a crash
+        log.warning("offline_note_failed", phone_e164=phone, error=str(e))
+        return None
+    await _log_out(db, phone, reply, "bot_offline", None)
+    return reply
+
+
 def _workflow_result(handled, phone: str, text: str | None, transcript: str | None, msg_type: str,
                      in_row: MessageLog | None, bound) -> ProcessResult:
     """A message a workflow answered. Its replies are already sent and logged by the runtime."""
@@ -118,6 +154,14 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
                 in_row.outcome = "with_agent"
             bound.info("with_agent", assignee=with_agent.assignee)
             return ProcessResult(phone, text, None, None, "with_agent", None)
+        # Bot OFFLINE (Settings -> bot switch): only test numbers are answered. The message is logged,
+        # nothing is sent and the conversation does not move on, so it starts cleanly once Live again.
+        if not bot_mode.may_answer(phone):
+            if in_row:
+                in_row.outcome = "bot_offline"
+            bound.info("bot_offline_not_answered")
+            note = await _offline_note(db, phone, text)
+            return ProcessResult(phone, text, None, note, "bot_offline", None, replies=[note] if note else None)
         allowed, just_exceeded = await rate_limit.check(db, phone)
         if not allowed:
             bound.warning("rate_limited")
@@ -149,12 +193,23 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
         # an unprefixed number means an item, not an order. A tapped option is an exact string the
         # regex already understands, so it never needs the AI call.
         session = await get_or_create_session(db, phone)
+        # Two switches (top bar): the Workflow bot and the order-status bot. Test numbers always get both.
+        bot_on = bot_mode.bot_answers(phone)
         # Live workflows get the first look (the order is in workflow/runtime.py). With none switched
         # on this is one cached lookup, and everything below runs exactly as it always has.
-        if not voice_blocked:
-            handled = await workflows.handle(db, session, phone, text, payload)
+        if bot_mode.workflows_answer(phone) and (not voice_blocked or not bot_on):
+            handled = await workflows.handle(db, session, phone, None if voice_blocked else text, payload,
+                                             bot_on=bot_on)
             if handled is not None:
                 return _workflow_result(handled, phone, text, transcript, msg_type, in_row, bound)
+        if not bot_on:
+            # The order-status bot is switched off and no workflow took the message: the one "our team
+            # will reply" note, as when everything is Offline - never the bot's menu.
+            if in_row:
+                in_row.outcome = "bot_offline"
+            bound.info("order_bot_off_not_answered")
+            note = await _offline_note(db, phone, text)
+            return ProcessResult(phone, text, transcript, note, "bot_offline", None, replies=[note] if note else None)
         parsed = await intent.parse(text or "", allow_ai=(msg_type != "interactive"), step=session.step)
         # one customer message can produce several bot messages (greeting, then the language question)
         outcomes = await step(db, session, parsed, from_audio, voice_blocked=voice_blocked)
@@ -188,7 +243,9 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
         )
     except Exception as e:  # noqa: BLE001 - never leave the customer hanging
         bound.error("processing_failed", error=str(e), tb=traceback.format_exc())
-        await alerts.notify("Message processing failed", f"phone={phone} msg={payload.get('id')}\n{e}\n{traceback.format_exc()[-1500:]}")
+        await alerts.notify_throttled("processing_failed", "Message processing failed",
+                                      f"phone={phone} msg={payload.get('id')}\n{e}\n{traceback.format_exc()[-1500:]}",
+                                      min_interval_s=120, topic="system")
         reply = replies.build("service_down", replies.ReplyContext(support=settings.support_contact), "en")
         try:
             if phone:

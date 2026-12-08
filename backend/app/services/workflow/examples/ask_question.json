@@ -1,0 +1,250 @@
+{
+ "schema": 1,
+ "title": "Ask a question (facility)",
+ "description": "The AI answers from the FAQ text you write; anything it is not sure about goes to a person. Write your own FAQ before switching it on.",
+ "start": "ask",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "Ask a question",
+     "hi": "सवाल पूछें",
+     "gu": "પ્રશ્ન પૂછો"
+    },
+    "group": "products",
+    "audience": "both",
+    "description": {
+     "en": "Quick answers about our products",
+     "hi": "हमारे प्रोडक्ट के बारे में जल्दी जवाब",
+     "gu": "અમારી પ્રોડક્ટ વિશે ઝડપી જવાબ"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "ask",
+   "type": "ai_reply",
+   "title": "AI answers from your FAQ",
+   "x": 40,
+   "y": 40,
+   "store": "question",
+   "faq": "PouchWale makes printed packaging: stand-up pouches, other printed pouches, labels and sleeves.\nCustomers can see their order status, ask for an invoice copy or account statement, raise a complaint, send artwork for a new design and request a callback from the main menu of this WhatsApp chat.\nWorking hours: Monday to Saturday, 10 am to 7 pm.\nPrices, minimum order quantity and delivery time depend on the product, size, print and quantity - the sales team confirms them for each enquiry.",
+   "tone": "friendly",
+   "max_chars": 600,
+   "text": {
+    "en": "Please type your question.",
+    "hi": "कृपया अपना सवाल लिखें।",
+    "gu": "કૃપા કરીને તમારો પ્રશ્ન લખો."
+   }
+  },
+  {
+   "id": "unsure",
+   "type": "message",
+   "title": "Passing it on",
+   "x": 380,
+   "y": 260,
+   "text": {
+    "en": "Good question - I will pass it to our team and a person will reply here.",
+    "hi": "अच्छा सवाल - मैं इसे हमारी टीम को भेज रहा हूँ, एक व्यक्ति यहीं जवाब देगा।",
+    "gu": "સરસ પ્રશ્ન - હું તેને અમારી ટીમને મોકલું છું, એક વ્યક્તિ અહીં જવાબ આપશે."
+   }
+  },
+  {
+   "id": "who",
+   "type": "condition",
+   "title": "Customer or new number?",
+   "x": 720,
+   "y": 260,
+   "branches": [
+    {
+     "id": "customer",
+     "label": "In the customer list",
+     "when": {
+      "var": "sys.verified",
+      "op": "eq",
+      "value": "yes"
+     }
+    }
+   ]
+  },
+  {
+   "id": "to_support",
+   "type": "assign",
+   "title": "Give it to Support (set your WATI team)",
+   "x": 1060,
+   "y": 260,
+   "to": "team",
+   "teams": [
+    "Support"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_support_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1400,
+   "y": 260,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  },
+  {
+   "id": "to_sales",
+   "type": "assign",
+   "title": "Give it to Sales (set your WATI team)",
+   "x": 1060,
+   "y": 460,
+   "to": "team",
+   "teams": [
+    "Sales"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_sales_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 1400,
+   "y": 460,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  },
+  {
+   "id": "again",
+   "type": "question",
+   "title": "Anything else?",
+   "x": 380,
+   "y": 40,
+   "store": "next",
+   "text": {
+    "en": "Anything else?",
+    "hi": "और कुछ?",
+    "gu": "બીજું કંઈ?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "more",
+      "label": {
+       "en": "Another question",
+       "hi": "दूसरा सवाल",
+       "gu": "બીજો પ્રશ્ન"
+      }
+     },
+     {
+      "value": "menu",
+      "label": {
+       "en": "Main menu",
+       "hi": "मुख्य मेनू",
+       "gu": "મુખ્ય મેનૂ"
+      }
+     },
+     {
+      "value": "done",
+      "label": {
+       "en": "No, thanks",
+       "hi": "नहीं, धन्यवाद",
+       "gu": "ના, આભાર"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "to_menu",
+   "type": "jump",
+   "title": "Back to the main menu",
+   "x": 720,
+   "y": 40,
+   "workflow": "@order-status"
+  },
+  {
+   "id": "bye",
+   "type": "end",
+   "title": "Thank you",
+   "x": 720,
+   "y": 240,
+   "text": {
+    "en": "Thank you for choosing PouchWale! 🙏 Send *hi* any time.",
+    "hi": "PouchWale चुनने के लिए धन्यवाद! 🙏 कभी भी *hi* भेजें।",
+    "gu": "PouchWale પસંદ કરવા બદલ આભાર! 🙏 ગમે ત્યારે *hi* મોકલો."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_support",
+   "port": "on_error",
+   "to": "to_support_busy"
+  },
+  {
+   "id": "e2",
+   "from": "to_sales",
+   "port": "on_error",
+   "to": "to_sales_busy"
+  },
+  {
+   "id": "e3",
+   "from": "who",
+   "port": "branch:customer",
+   "to": "to_support"
+  },
+  {
+   "id": "e4",
+   "from": "who",
+   "port": "else",
+   "to": "to_sales"
+  },
+  {
+   "id": "e5",
+   "from": "again",
+   "port": "opt:menu",
+   "to": "to_menu"
+  },
+  {
+   "id": "e6",
+   "from": "again",
+   "port": "opt:done",
+   "to": "bye"
+  },
+  {
+   "id": "e7",
+   "from": "ask",
+   "port": "answered",
+   "to": "again"
+  },
+  {
+   "id": "e8",
+   "from": "ask",
+   "port": "unsure",
+   "to": "unsure"
+  },
+  {
+   "id": "e9",
+   "from": "unsure",
+   "port": "next",
+   "to": "who"
+  },
+  {
+   "id": "e10",
+   "from": "again",
+   "port": "opt:more",
+   "to": "ask"
+  }
+ ]
+}

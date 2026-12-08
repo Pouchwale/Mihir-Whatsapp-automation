@@ -1,6 +1,23 @@
+@import url("https://fonts.googleapis.com/css2?family=Mada:wght@400;500;700;900&family=Mulish:wght@400;500;600;700;800;900&display=swap");
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* PouchWale tokens (from the PouchWale design system). Tailwind's palette in tailwind.config.js is
+   built from the same values; these are for the few places plain CSS is clearer. */
+:root {
+  --pw-yellow: #F3E33F; --pw-pink: #FE4587; --pw-blue: #149EDA; --pw-orange: #FF561D;
+  --pw-white: #FFFFFF; --pw-ink: #111111;
+  --pw-yellow-tint: #FAF1A6; --pw-yellow-shade: #D9C92A;
+  --pw-pink-tint: #FFB5D1; --pw-pink-shade: #D52A6C;
+  --pw-blue-tint: #9CD9EE; --pw-blue-shade: #0E7BAB;
+  --pw-orange-tint: #FFB59A; --pw-orange-shade: #DB3E0B;
+  --pw-fg2: #4A4A4A;
+  --pw-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --pw-ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --pw-dur-fast: 140ms;
+}
 
 @layer base {
   html,
@@ -9,37 +26,62 @@
     height: 100%;
   }
   body {
-    @apply bg-canvas text-slate-800 antialiased;
+    @apply bg-canvas text-slate-900 antialiased font-sans font-medium;
   }
-  /* thin, quiet scrollbars - the default ones dominate a dense admin screen */
+  /* focus: 3px pink ring with a 2px white offset, on everything you can tab to */
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--pw-white), 0 0 0 5px var(--pw-pink);
+  }
   * {
     scrollbar-width: thin;
-    scrollbar-color: #cbd5e1 transparent;
+    scrollbar-color: #9A9A95 transparent;
   }
 }
 
 @layer components {
-  .card { @apply bg-white rounded-xl border border-slate-200/80 shadow-card p-5; }
-  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 h-9 text-sm font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap; }
-  .btn-primary { @apply btn bg-brand-600 text-white border-brand-600 hover:bg-brand-700 hover:border-brand-700 shadow-sm; }
-  .btn-ghost { @apply btn bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400; }
-  .input { @apply rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white placeholder:text-slate-400 transition-colors focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500; }
-  .th { @apply text-left text-xs font-semibold uppercase tracking-wide text-slate-500 px-4 py-2.5 bg-slate-50 border-b border-slate-200; }
-  .td { @apply px-4 py-2.5 text-sm border-b border-slate-100 align-top; }
-  .badge { @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium; }
-  .page-title { @apply text-xl font-semibold text-slate-900; }
-  .page-sub { @apply text-sm text-slate-500 mt-0.5; }
+  /* white "stamp" card: 2px ink border, hard offset shadow */
+  .card { @apply bg-white rounded-xl border-2 border-ink shadow-card p-5; }
+
+  /* pill buttons, uppercase Mulish 800, ink border, press = stamp into the shadow */
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-full px-4 h-9 text-[12px] font-extrabold uppercase
+      tracking-[0.04em] border-2 border-ink whitespace-nowrap shadow-sm
+      disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none;
+    transition: transform var(--pw-dur-fast) var(--pw-ease), box-shadow var(--pw-dur-fast) var(--pw-ease),
+      background-color var(--pw-dur-fast) var(--pw-ease), color var(--pw-dur-fast) var(--pw-ease);
+  }
+  .btn:not(:disabled):active { transform: translate(2px, 2px); box-shadow: none; }
+  .btn-primary { @apply btn bg-pw-pink text-white hover:bg-pw-pink-shade; }
+  .btn-ghost { @apply btn bg-white text-ink hover:bg-pw-pink hover:text-white; }
+
+  .input {
+    @apply rounded-xl border-2 border-ink px-3 py-1.5 text-sm font-medium bg-white text-ink placeholder:text-slate-500
+      focus:outline-none disabled:bg-slate-50 disabled:text-slate-500;
+  }
+  .input:focus { box-shadow: 0 0 0 3px var(--pw-pink); }
+
+  /* table header: a yellow band with ink caps, closed by a 2px ink rule */
+  .th { @apply text-left text-[11px] font-extrabold uppercase tracking-[0.06em] text-ink px-4 py-2.5 bg-pw-yellow border-b-2 border-ink; }
+  .td { @apply px-4 py-2.5 text-sm border-b border-slate-200 align-top; }
+
+  .badge { @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-[0.04em]; }
+
+  /* headlines: Mada 900, ALL CAPS, tight leading */
+  .page-title { @apply font-display font-black uppercase text-3xl leading-[0.92] tracking-[-0.01em] text-ink; }
+  .page-sub { @apply text-sm font-semibold text-slate-600 mt-1.5; }
+  .pw-eyebrow { @apply text-xs font-extrabold uppercase tracking-[0.04em] text-pw-pink-shade; }
 }
 
-/* React Flow: match the rest of the app rather than the library's defaults */
+/* WATI-style workflow canvas, in PouchWale colours */
 .react-flow__attribution { @apply bg-transparent text-[10px]; }
-.react-flow__controls { @apply shadow-card rounded-lg overflow-hidden border border-slate-200; }
-.react-flow__controls-button { @apply border-slate-100; }
-.react-flow__minimap { @apply rounded-lg overflow-hidden border border-slate-200 shadow-card; }
+.react-flow__controls { @apply shadow-md rounded-xl overflow-hidden border-2 border-ink; }
+.react-flow__controls-button { @apply border-slate-200; }
+.react-flow__minimap { @apply rounded-xl overflow-hidden border-2 border-ink shadow-md; }
 .react-flow__edge-textbg { fill: #ffffff; }
 /* React Flow positions handles with `transform`, so hover grows them with the separate `scale`
    property - overriding transform here would throw every handle off its port. */
 .react-flow__handle { transition: scale 120ms ease; }
 .react-flow__handle:hover { scale: 1.35; }
 .react-flow__edge.selected .react-flow__edge-path,
-.react-flow__edge:hover .react-flow__edge-path { stroke: #0a8c71 !important; stroke-width: 2.25px !important; }
+.react-flow__edge:hover .react-flow__edge-path { stroke: var(--pw-pink) !important; stroke-width: 2.5px !important; }

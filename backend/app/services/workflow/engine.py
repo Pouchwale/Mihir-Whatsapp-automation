@@ -22,6 +22,7 @@ from . import actions as act
 from .schema import (ACTION_TYPES, AI_ANSWER_MAX, DATA_FIELDS_MAX, DATA_LIST_LINE, DATA_ROWS_MAX, DATA_SHOW,
                      DATA_SETS_MAX, DATA_VALUE_MAX, DELAY_MAX_SEC, LANGS, MAX_MESSAGES_PER_TURN,
                      MAX_VISITS_PER_TURN,
+                     FACILITIES_SOURCE, FACILITY_BACK, FACILITY_BACK_WORDS, FACILITY_GROUPS, FACILITY_SUB_TEXT,
                      FILE_ANSWERS, LANGUAGE_NAMES, WAITING_TYPES, Graph, branch_port, language_label,
                      offered_languages, option_port, text_of,
                      to_person)
@@ -75,10 +76,14 @@ class RunState:
     # Kept apart from vars deliberately - vars are carried into another workflow and onto the New
     # customers list, and rows of somebody's orders have no business in either.
     data: dict[str, dict] = field(default_factory=dict)
+    # The facility menu on screen: the facilities that were live when it was drawn, and the group the
+    # customer opened ("" = the top level). Kept so a tap is matched against exactly what they saw.
+    menu: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"node": self.node, "vars": dict(self.vars), "language": self.language,
-                "attempts": self.attempts, "finished": self.finished, "data": dict(self.data)}
+                "attempts": self.attempts, "finished": self.finished, "data": dict(self.data),
+                "menu": dict(self.menu)}
 
     @classmethod
     def from_dict(cls, d: dict | None) -> RunState:
@@ -102,7 +107,8 @@ class RunState:
                    language=lang if lang in LANGS else "en",
                    attempts=max(0, min(attempts, 100)),
                    finished=bool(d.get("finished")),
-                   data=_clean_data(d.get("data")))
+                   data=_clean_data(d.get("data")),
+                   menu=_clean_menu(d.get("menu")))
 
 
 @dataclass
@@ -191,6 +197,8 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
 
     kind = (node.get("input") or {}).get("kind")
     port, value, ok = _answer(node, text, state, media)
+    if kind == "facilities" and ok and value.startswith("@"):
+        return await _facility_pick(node, state, value, live)
     typed = (text or "").strip()
     choices_kind = kind in ("buttons", "list", "data_list")
     if not ok and typed and choices_kind and graph.next_of(str(node["id"]), "default"):
@@ -248,6 +256,7 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
             state.vars[f"{store}_{name}"] = v
     if (node.get("input") or {}).get("kind") == "language" and value in LANGS:
         state.language = value
+        state.vars["sys.language_chosen"] = "yes"  # the next run can skip the question (runtime.py)
 
     nxt = graph.next_of(str(node["id"]), port)
     if nxt is None:
@@ -341,6 +350,16 @@ async def _run(graph: Graph, state: RunState, *, fetch=None, live: Live | None =
 
         kind = node.get("type")
         if kind == "question":
+            if (node.get("input") or {}).get("kind") == "facilities":
+                # what is switched on right now, for this customer - asked afresh every time it is shown
+                got = await data({"source": FACILITIES_SOURCE}, state) if data is not None else None
+                state.menu = {"group": "", "entries": _clean_entries(got)}
+                if not _options_of(node, state):
+                    nxt = graph.next_of(str(node["id"]), "empty")
+                    if nxt is None:
+                        return stop("no_route")
+                    state.node = nxt
+                    continue
             if (node.get("input") or {}).get("kind") == "data_list" and not _options_of(node, state):
                 # Nothing was found, so there is no list to draw: take the owner's "Nothing to show"
                 # exit rather than send a question a customer cannot answer.
@@ -552,10 +571,14 @@ def _message(node: dict, state: RunState) -> Message:
 def _sections(node: dict, state: RunState) -> list[dict] | None:
     """A list's rows grouped under their section titles, in order - exactly as WhatsApp shows them."""
     spec = node.get("input") or {}
-    if spec.get("kind") not in ("list", "data_list"):
+    if spec.get("kind") not in ("list", "data_list", "facilities"):
         return None
     if spec.get("kind") == "data_list" and _data_kind(spec, len(_options_of(node, state))) == "buttons":
         return None
+    if spec.get("kind") == "facilities":
+        opts = _facility_options(node, state)
+        if opts is None or opts.kind != "list":
+            return None
     lang = state.language
     fallback = render(text_of(spec.get("section_title"), lang), state)
     groups: list[dict] = []
@@ -610,7 +633,7 @@ def _answer(node: dict, text: str, state: RunState, media: dict | None = None) -
                 return "opt:" + code, code, True
         return "", "", False
 
-    if kind in ("buttons", "list", "data_list"):
+    if kind in ("buttons", "list", "data_list", "facilities"):
         n = norm_trigger(said)
         if not n:
             return "", "", False
@@ -792,6 +815,8 @@ def _options(node: dict, state: RunState) -> menus.Options | None:
             footer=render(text_of(node.get("footer"), lang), state)[:menus.FOOTER_MAX])
     if kind == "data_list":
         return _data_options(node, state)
+    if kind == "facilities":
+        return _facility_options(node, state)
     if kind not in ("buttons", "list"):
         return None
     items = [menus.Option(title=render(text_of(o.get("label"), lang), state),
@@ -825,6 +850,8 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
     choices through here - were any of them to read the step directly, they would drift, and a
     customer's tap would silently do nothing."""
     spec = node.get("input") or {}
+    if spec.get("kind") == "facilities":
+        return _facility_rows(spec, state)
     if spec.get("kind") != "data_list":
         return [o for o in (spec.get("options") or []) if isinstance(o, dict)]
     got = state.data.get(str(spec.get("from") or "")) or {}
@@ -847,6 +874,98 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
                         "description": str(row.get(str(spec.get("description_field") or "")) or ""),
                         "section": str(row.get(str(spec.get("section_field") or "")) or "")})
     return out
+
+
+# ---------------- the facility menu ----------------
+FACILITY_ENTRIES_MAX = 30
+
+
+def _clean_entries(raw) -> list[dict]:
+    """Facilities as the runtime (or a browser tab) describes them, made safe to keep in a run."""
+    out: list[dict] = []
+    for e in raw or []:
+        if not isinstance(e, dict) or not str(e.get("key") or "").strip():
+            continue
+        label = e.get("label") if isinstance(e.get("label"), dict) else {}
+        desc = e.get("description") if isinstance(e.get("description"), dict) else {}
+        out.append({"key": str(e["key"])[:60],
+                    "group": str(e.get("group") or "") if e.get("group") in FACILITY_GROUPS else "",
+                    "label": {lg: str(label.get(lg) or "")[:menus.ROW_TITLE_MAX] for lg in LANGS},
+                    "description": {lg: str(desc.get(lg) or "")[:menus.ROW_DESC_MAX] for lg in LANGS}})
+        if len(out) >= FACILITY_ENTRIES_MAX:
+            break
+    return [e for e in out if text_of(e["label"], "en")]
+
+
+def _clean_menu(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    group = raw.get("group") if raw.get("group") in FACILITY_GROUPS else ""
+    return {"group": group, "entries": _clean_entries(raw.get("entries"))}
+
+
+def _facility_row(e: dict) -> dict:
+    return {"value": f"@wf:{e['key']}", "label": e["label"], "description": e["description"]}
+
+
+def _facility_rows(spec: dict, state: RunState) -> list[dict]:
+    """The rows of the facility menu at the level the customer is on. Values starting with "@" are
+    the menu's own (a group, a facility, Back); anything else is a row the owner drew on the step."""
+    menu = state.menu or {}
+    entries = [e for e in menu.get("entries") or [] if isinstance(e, dict)]
+    group = str(menu.get("group") or "")
+    if group:
+        rows = [_facility_row(e) for e in entries if e.get("group") == group][:menus.LIST_ROWS_MAX - 1]
+        rows.append({"value": "@back", "label": dict(FACILITY_BACK), "synonyms": list(FACILITY_BACK_WORDS)})
+        return rows
+    rows = [_facility_row(e) for e in entries if not e.get("group")]
+    for g, label in FACILITY_GROUPS.items():
+        inside = [e for e in entries if e.get("group") == g]
+        if len(inside) == 1:
+            rows.append(_facility_row(inside[0]))  # one facility: no sub-menu to open
+        elif inside:
+            rows.append({"value": f"@group:{g}", "label": dict(label),
+                         "description": {lg: menus._cut(", ".join(text_of(e["label"], lg) for e in inside),
+                                                        menus.ROW_DESC_MAX) for lg in LANGS}})
+    if rows:  # the owner's own rows (Change language, ...) only beside at least one facility
+        rows += [o for o in (spec.get("options") or []) if isinstance(o, dict)]
+    return rows[:menus.LIST_ROWS_MAX]
+
+
+def _facility_options(node: dict, state: RunState) -> menus.Options | None:
+    spec = node.get("input") or {}
+    lang = state.language
+    items = [menus.Option(title=render(text_of(o.get("label"), lang), state),
+                          description=render(text_of(o.get("description"), lang), state))
+             for o in _facility_rows(spec, state)]
+    if not items:
+        return None
+    header = render(text_of(node.get("header"), lang), state)[:menus.HEADER_MAX]
+    footer = render(text_of(node.get("footer"), lang), state)[:menus.FOOTER_MAX]
+    # A short sub-menu reads best as buttons; the top level, with what each group holds, as a list.
+    if (state.menu or {}).get("group") and len(items) <= menus.BUTTONS_MAX and all(
+            len(o.title) <= menus.BUTTON_TEXT_MAX for o in items):
+        return menus.Options(kind="buttons", items=[menus.Option(o.title) for o in items], header=header, footer=footer)
+    return menus.Options(kind="list", items=items, button_text=text_of(spec.get("button_text"), lang) or "Choose",
+                         section_title=text_of(spec.get("section_title"), lang), header=header, footer=footer)
+
+
+async def _facility_pick(node: dict, state: RunState, value: str, live: Live | None) -> Turn:
+    """A tap on the facility menu: a facility starts its own workflow; a group opens; Back goes up."""
+    state.attempts = 0
+    if value.startswith("@wf:"):
+        state.finished = True
+        return Turn([], state, stopped="jump", jump_to=value[4:])
+    group = value[len("@group:"):] if value.startswith("@group:") else ""
+    state.menu = {**(state.menu or {}), "group": group if group in FACILITY_GROUPS else ""}
+    if state.menu["group"]:
+        title = text_of(FACILITY_GROUPS[state.menu["group"]], state.language)
+        msg = _say(node, state, f"*{title}*\n{text_of(FACILITY_SUB_TEXT, state.language)}")
+    else:
+        msg = _say(node, state, node.get("text"))
+    if live is not None:
+        await live.emit(msg)
+    return Turn([msg], state)
 
 
 def _data_kind(spec: dict, rows: int) -> str:

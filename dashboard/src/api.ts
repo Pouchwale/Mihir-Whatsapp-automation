@@ -1,4 +1,6 @@
-const KEY_STORAGE = "admin_key";
+// The signed-in session. Kept in sessionStorage: closing the tab signs you out of this tab.
+const KEY_STORAGE = "session_token";
+const DEVICE_STORAGE = "device_id";
 
 export function getKey(): string {
   try {
@@ -17,6 +19,19 @@ export function clearKey() {
     sessionStorage.removeItem(KEY_STORAGE);
   } catch {}
 }
+/** A random id for this browser, so a sign-in from a new device can be reported. */
+export function deviceId(): string {
+  try {
+    let id = localStorage.getItem(DEVICE_STORAGE);
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem(DEVICE_STORAGE, id);
+    }
+    return id;
+  } catch {
+    return "";
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -26,22 +41,82 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = { "X-Admin-Key": getKey(), ...(init.headers as Record<string, string> | undefined) };
+/** Called when a dangerous action needs the password and a one-time code: resolves to an approval
+ *  token, or rejects if the person cancels. Registered by the StepUp dialog in App. */
+type StepupHandler = (action: string, message: string) => Promise<string>;
+let stepupHandler: StepupHandler | null = null;
+export function onStepup(h: StepupHandler | null) {
+  stepupHandler = h;
+}
+/** Called when the session has ended (signed out elsewhere, idle too long). */
+let signedOut: (() => void) | null = null;
+export function onSignedOut(h: (() => void) | null) {
+  signedOut = h;
+}
+
+function authHeaders(): Record<string, string> {
+  const t = getKey();
+  return t ? { Authorization: `Bearer ${t}`, "X-Device-Id": deviceId() } : {};
+}
+
+async function raw(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = { ...authHeaders(), ...(init.headers as Record<string, string> | undefined) };
   if (init.body && !(init.body instanceof FormData)) headers["Content-Type"] = "application/json";
-  const r = await fetch(`/admin/api${path}`, { ...init, headers });
+  let r = await fetch(url, { ...init, headers });
+  if (r.status === 428 && stepupHandler) {
+    let detail: { stepup?: string; message?: string } = {};
+    try { detail = (await r.clone().json()).detail || {}; } catch {}
+    if (detail.stepup) {
+      const token = await stepupHandler(detail.stepup, detail.message || "");
+      r = await fetch(url, { ...init, headers: { ...headers, "X-Stepup-Token": token } });
+    }
+  }
+  if (r.status === 401 && getKey() && !url.includes("/auth/")) {
+    clearKey();
+    signedOut?.();
+  }
+  return r;
+}
+
+async function at<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
+  const r = await raw(`${base}${path}`, init);
   if (!r.ok) {
-    let detail = r.statusText;
+    let detail: unknown = r.statusText;
     try {
       detail = (await r.json()).detail || detail;
     } catch {}
-    throw new ApiError(r.status, detail);
+    const msg = typeof detail === "string" ? detail : (detail as { message?: string })?.message || JSON.stringify(detail);
+    throw new ApiError(r.status, msg);
   }
   return (await r.json()) as T;
 }
 
+async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return at<T>("/admin/api", path, init);
+}
+
+/** A file the browser should save (exports). */
+async function download(path: string, filename: string) {
+  const r = await raw(`/admin/api${path}`);
+  if (!r.ok) throw new ApiError(r.status, r.statusText);
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 export const api = {
   overview: () => req<Overview>("/overview"),
+  /** Who wrote in, who answered them, and the conversation list - one range, one set of filters. */
+  insights: (f: InsightFilters) => req<Insights>("/insights" + query(f)),
+  /** The same list the page shows, as a spreadsheet the browser saves. */
+  insightsCsv: async (f: InsightFilters) => {
+    const r = await raw(`/admin/api/insights.csv${query({ ...f, limit: undefined, offset: undefined })}`);
+    if (!r.ok) throw new ApiError(r.status, r.statusText);
+    return r.blob();
+  },
   sessions: () => req<SessionRow[]>("/sessions"),
   session: (phone: string) => req<SessionDetail>(`/sessions/${phone}`),
   resetSession: (phone: string) => req<{ ok: boolean }>(`/sessions/${phone}/reset`, { method: "POST" }),
@@ -67,20 +142,25 @@ export const api = {
     req<SimResult>("/simulate", { method: "POST", body: JSON.stringify({ phone, text, type, selection }) }),
   // go-live readiness
   readiness: (deep = true) => req<Readiness>(`/readiness?deep=${deep}`),
-  // --- Meta-approved WhatsApp templates ---
-  waTemplates: () => req<{ ok: boolean; detail?: string; templates: WaTemplate[]; waba_id_set?: boolean }>("/wa-templates"),
-  waTemplateCreate: (t: WaTemplateIn) =>
-    req<{ ok: boolean; detail: string }>("/wa-templates", { method: "POST", body: JSON.stringify(t) }),
-  waTemplatePreview: (t: WaTemplateIn) =>
-    req<{ variables: string[]; problems: string[]; preview: string }>(
-      "/wa-templates/preview", { method: "POST", body: JSON.stringify(t) }),
-  waTemplateLanguages: () => req<{ languages: string[]; categories: string[] }>("/wa-templates/languages"),
-  waTemplateDelete: (name: string, language = "") =>
-    req<{ ok: boolean }>(`/wa-templates/${name}${language ? `?language=${language}` : ""}`, { method: "DELETE" }),
+  // --- Meta-approved WhatsApp templates (made and approved in WATI; here they are only used) ---
+  waTemplates: (refresh = false) => req<WaCatalogue>(`/wa-templates${refresh ? "?refresh=true" : ""}`),
+  waApproved: (refresh = false) => req<WaCatalogue>(`/wa-templates/approved${refresh ? "?refresh=true" : ""}`),
+  waSend: (phone: string, t: WaSendIn, order_id?: number | null) =>
+    req<{ ok: boolean; detail: string }>("/wa-templates/send", { method: "POST", body: JSON.stringify({ ...t, phone, order_id: order_id ?? null }) }),
+  waFields: () => req<WaFields>("/wa-templates/fields"),
+  waCustomerOrders: (phone: string) =>
+    req<{ customer: { phone: string; name: string; code: string } | null; orders: WaOrderLine[] }>(`/wa-templates/orders?phone=${encodeURIComponent(phone)}`),
+  waOrders: (q: string) => req<{ orders: WaOrderLine[]; total: number }>(`/wa-templates/orders?q=${encodeURIComponent(q)}`),
+  waRecipients: () => req<{ phone: string; name: string; code: string }[]>("/wa-templates/recipients"),
+  waBroadcast: (t: WaSendIn, phones: string[], orders: number[] = []) =>
+    req<{ ok: boolean; id: number }>("/wa-templates/broadcasts", { method: "POST", body: JSON.stringify({ ...t, phones, orders }) }),
+  waBroadcasts: () => req<WaBroadcast[]>("/wa-templates/broadcasts"),
+  waBroadcastDetail: (id: number) => req<WaBroadcast>(`/wa-templates/broadcasts/${id}`),
+  waBroadcastStop: (id: number) => req<{ ok: boolean }>(`/wa-templates/broadcasts/${id}/stop`, { method: "POST" }),
 
   // --- visual workflow builder ---
   workflows: () => req<WorkflowSummary[]>("/workflows"),
-  workflowExamples: () => req<{ key: string; title: string; description: string }[]>("/workflows/examples"),
+  workflowExamples: () => req<{ key: string; title: string; description: string; steps: number }[]>("/workflows/examples"),
   workflow: (key: string) => req<WorkflowDetail>(`/workflows/${key}`),
   workflowCreate: (title: string, from_example = "") =>
     req<WorkflowDetail>("/workflows", { method: "POST", body: JSON.stringify({ title, from_example }) }),
@@ -135,11 +215,20 @@ export const api = {
   workflowEndRun: (phone: string) => req<{ ok: boolean }>(`/workflows/runs/${phone}`, { method: "DELETE" }),
   // --- a person has the chat: the bot is quiet ---
   handovers: () => req<HandoverInfo[]>("/handovers"),
-  handToPerson: (phone: string, assignee = "") =>
-    req<{ ok: boolean }>(`/handovers/${phone}`, { method: "POST", body: JSON.stringify({ assignee }) }),
+  /** Give the chat to somebody. `member_id` names one of your team (and assigns them in WATI too);
+   *  a bare `assignee` is a name typed for someone who is not on the list. Assigning a chat that a
+   *  person already has passes it on without restarting the customer's wait. */
+  handToPerson: (phone: string, opts: { member_id?: number | null; assignee?: string; notify_wati?: boolean } = {}) =>
+    req<AssignResult>(`/handovers/${phone}`, { method: "POST", body: JSON.stringify(opts) }),
   handBack: (phone: string) => req<{ ok: boolean }>(`/handovers/${phone}`, { method: "DELETE" }),
+  // --- your team: who a chat can be given to ---
+  team: () => req<TeamMember[]>("/team"),
+  saveTeamMember: (id: number | null, body: TeamMemberIn) =>
+    req<TeamMember>(id ? `/team/${id}` : "/team", { method: id ? "PUT" : "POST", body: JSON.stringify(body) }),
+  deleteTeamMember: (id: number) => req<{ ok: boolean }>(`/team/${id}`, { method: "DELETE" }),
   // --- numbers that signed up through a workflow ---
   newCustomers: () => req<NewCustomerRow[]>("/new-customers"),
+  newNumbers: () => req<NewNumbers>("/new-customers/all"),
   deleteNewCustomer: (phone: string) => req<{ ok: boolean }>(`/new-customers/${phone}`, { method: "DELETE" }),
   // --- the AI assistant (Groq): builds run as jobs the editor polls ---
   aiStatus: () => req<AiStatus>("/workflows/ai/status"),
@@ -188,49 +277,85 @@ export interface Readiness {
   counts: { pass: number; warn: number; fail: number }; checks: Check[];
 }
 export interface ConnField { value: unknown; is_set: boolean | null; secret: boolean; from_db: boolean; choices: string[]; type: string }
+/** Where a copy of each import is kept, and whether that folder works. */
+export interface BackupInfo {
+  dir: string; on: boolean; writable: boolean; error: string;
+  keep?: number; files?: { name: string; kind: string; size: number; at: string }[];
+}
 export interface Connections {
   fields: Record<string, ConnField>; column_fields: string[]; required_columns: string[]; customers_source_effective: string;
+  backup: BackupInfo;
   last_orders_preview: Preview | null; jobs: { id: string; next_run: string | null; trigger: string }[]; env_note: string;
 }
 export interface CustomerTest {
-  ok: boolean; source: string; error: string | null; headers: string[]; warnings?: string[];
+  ok: boolean; source: string; error: string | null; headers: string[]; warnings?: string[]; backup?: BackupInfo;
   accepted: number; rejected: number; rejected_rows: Record<string, string | number | null>[];
-  sample: { phone: string; code: string | null; name: string; raw_contact: string | null }[];
+  sample: { phone: string; code: string | null; name: string; raw_contact: string | null; extra?: Record<string, string> }[];
 }
 
+export interface WaTemplateButton { type: string; text: string; url?: string; phone?: string }
 export interface WaTemplate {
   id: string; name: string; status: string; quality: string; category: string;
   language: string; body: string; footer: string; last_modified: string; feedback: string;
+  header: { type: string; text: string; link: string } | null;
+  buttons: WaTemplateButton[];
+  /** the {{...}} values to fill in on every send, in reading order */
+  variables: string[];
+  /** WATI's own name for a numbered value, e.g. {"1": "name", "2": "ItemCode"} */
+  labels?: Record<string, string>;
 }
-export interface WaTemplateButton {
-  type: "quick_reply" | "url" | "call";
-  text: string;
-  url?: string;
-  phone?: string;
+export interface WaField { key: string; label: string }
+export interface WaFields { customer: WaField[]; order: WaField[] }
+export interface WaOrderLine {
+  id: number; so_no: string; po_no: string; fg_item_code: string; fg_description: string; real_status: string;
+  customer_name: string; is_test: boolean; numbers?: number;
 }
-export interface WaTemplateHeader {
-  type: "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
-  text?: string;
-  link?: string;
-}
-export interface WaTemplateIn {
-  name: string; body: string; category: string; language?: string;
-  header?: WaTemplateHeader | null; footer?: string; buttons?: WaTemplateButton[];
-  /** Meta reviews the template with these filled in; an empty one is read as literal "{{name}}". */
-  samples?: Record<string, string>;
+export interface WaCatalogue { ok: boolean; simulated?: boolean; detail?: string; templates: WaTemplate[]; waba_id_set?: boolean }
+export interface WaSendIn { name: string; language?: string; params: Record<string, string> }
+export interface WaBroadcastResult { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string; so_no?: string }
+export interface WaBroadcast {
+  id: number; template: string; language: string; status: "running" | "done" | "stopped" | "interrupted";
+  total: number; sent: number; failed: number; skipped: number; created_by: string | null;
+  params: Record<string, string>; created_at: string | null; finished_at: string | null;
+  results?: WaBroadcastResult[];
 }
 
 export type Lang = "en" | "hi" | "gu";
 
 // The workflow document model lives with the editor that owns it; api.ts only carries it.
 import type {
-  AiJob, AiReview, AiStatus, DataFieldsInfo, HandoverInfo, NewCustomerRow, RoutingOverview, SimTurn, WfIssue,
-  WfVersion, WorkflowDetail, WorkflowDoc, WorkflowRunInfo, WorkflowSummary,
+  AiJob, AiReview, AiStatus, DataFieldsInfo, HandoverInfo, NewCustomerRow, RoutingOverview, SimTurn, TeamMember,
+  WfIssue, WfVersion, WorkflowDetail, WorkflowDoc, WorkflowRunInfo, WorkflowSummary,
 } from "./workflow/types";
 export type {
-  HandoverInfo, NewCustomerRow, RoutingOverview, SimTurn, WfIssue, WfVersion, WorkflowDetail, WorkflowDoc,
-  WorkflowRunInfo, WorkflowSummary,
+  HandoverInfo, NewCustomerRow, RoutingOverview, SimTurn, TeamMember, WfIssue, WfVersion, WorkflowDetail,
+  WorkflowDoc, WorkflowRunInfo, WorkflowSummary,
 };
+
+/** Every number not in the customer list that wrote in (the New customers page). */
+export type NewNumberStatus = "wrote_only" | "signed_up" | "customer_now";
+export interface NewNumberRow {
+  phone: string;
+  status: NewNumberStatus;
+  name: string;
+  whatsapp_name: string;
+  details: Record<string, string>;
+  signup_workflow: string;
+  workflows: string[];
+  first_at: string | null;
+  last_at: string | null;
+  signed_up_at: string | null;
+  messages_in: number;
+  last_text: string;
+  is_test: boolean;
+}
+export interface NewNumbers { rows: NewNumberRow[]; workflows: { key: string; title: string }[] }
+
+/** What one member's form sends; everything is optional except the name. */
+export interface TeamMemberIn { name: string; wati_email?: string; wati_team?: string; note?: string; active?: boolean }
+/** `wati_error` is WATI's own sentence when the chat could not be assigned there - the assignment
+ *  on this site still stands. `passed_on` means somebody already had the chat. */
+export interface AssignResult { ok: boolean; assignee: string; passed_on: boolean; wati_error: string }
 export interface LangText { default: string; text: string; overridden: boolean }
 export interface CatalogTemplate {
   key: string; title: string; when: string; allowed: string[]; required: string[]; max_len: number; trilingual: boolean; neutral: boolean; menu: string;
@@ -248,6 +373,17 @@ export interface Catalog {
   placeholder_labels: Record<string, string>;
   so_menu_style: "auto" | "list";
   flow: { nodes: FlowNode[]; edges: FlowEdge[] };
+}
+
+/** Only the filters that are actually set reach the server, so the URL stays readable in the network
+ *  tab and an empty box never means "match the empty string". */
+function query(f: InsightFilters): string {
+  const q = new URLSearchParams();
+  Object.entries(f).forEach(([k, v]) => {
+    if (v !== undefined && v !== "" && v !== null) q.set(k, String(v));
+  });
+  const text = q.toString();
+  return text ? `?${text}` : "";
 }
 
 function qs(p: Record<string, string | number>) {
@@ -293,18 +429,212 @@ export interface SyncRun {
 export interface Preview {
   ok: boolean; source: string; headers: string[]; resolved: Record<string, string>; warnings: string[]; missing: string[];
   total_raw: number; mapped: number; sample: Record<string, string | null>[]; error: string | null; at: string;
+  /** rows the import would leave out, and why */
+  skipped: number; skipped_rows: Record<string, string | number | null>[];
+  backup?: BackupInfo;
+  /** the "only keep rows where…" rule as it ran */
+  row_filter?: RowFilterResult;
+  /** per column with few different values: its parts (Front, Back…) and whole values, with row counts */
+  column_choices?: Record<string, { parts: { value: string; rows: number }[]; values: { value: string; rows: number }[] }>;
+}
+export interface RowFilterResult {
+  on: boolean; column: string; wanted: string[]; mode: string; kept: number; left_out: number;
+  left_out_by_value: Record<string, number>; note: string; error: string | null;
 }
 export interface OrdersSource {
   source: string; format: string; file_path: string | null; api_url: string; api_method: string; api_key_in: string; api_key_name: string;
   api_key_set: boolean; sql_url_set: boolean; column_map: Record<string, string>; last_preview: Preview | null;
 }
-export interface CustomerRow { phone: string; code: string | null; name: string; raw_contact: string | null; imported_at: string | null; so_numbers: string[] }
-export interface OrderRow {
-  id: number; so_no: string; po_no: string | null; fg_item_code: string | null; customer_name: string; connection_status: string | null; real_status: string | null; fetched_at: string;
+export interface CustomerRow {
+  phone: string; code: string | null; name: string; raw_contact: string | null; imported_at: string | null; so_numbers: string[];
+  /** the SO numbers their own rows in the SAP export carried, when it has an SO column */
+  listed_so: string[];
+  /** the owner's own heading for that column, e.g. "SO No" */
+  so_label: string;
+  /** your own columns, under the names you gave them */
+  extra: Record<string, string>;
+  /** added on the Test data page */
+  is_test?: boolean;
 }
+export interface OrderRow {
+  id: number; so_no: string; po_no: string | null; fg_item_code: string | null; fg_description: string | null;
+  customer_name: string; customer_code: string | null; connection_status: string | null; real_status: string | null; fetched_at: string;
+  extra: Record<string, string>;
+  is_test?: boolean;
+}
+// ---------------- Test data: customers and orders typed in by hand ----------------
+export interface TestCustomer { phone: string; name: string; code: string; added_at: string | null }
+export interface TestOrder {
+  id: number; phone: string; customer_name: string; customer_code: string; so_no: string; po_no: string;
+  fg_item_code: string; fg_description: string; real_status: string; added_at: string | null;
+}
+export interface TestOrderIn { phone: string; so_no: string; po_no: string; fg_item_code: string; fg_description: string; real_status: string }
+// ---------------- order auto-updates ----------------
+export interface AutoUpdateConfig {
+  enabled: boolean; watch: string[]; new_lines: boolean; template: string; language: string;
+  params: Record<string, string>; audience: "test" | "selected" | "everyone"; max_batch: number;
+  mode: "auto" | "manual" | "daily"; daily_time: string; customers: string[];
+}
+export interface AutoUpdateItem {
+  id: number; at: string | null; source: string; so_no: string; po_no: string; fg_item_code: string; customer_name: string;
+  is_new: boolean; changes: { field: string; label: string; old: string; new: string }[];
+  status: "sent" | "held" | "queued" | "replaced" | "discarded" | "no_number" | "repeat" | "failed"; detail: string;
+  broadcast_id: number | null; handled_by: string;
+  sends: { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string }[];
+}
+export const autoUpdates = {
+  get: (status = "") => req<{ config: AutoUpdateConfig; watchable: WaField[]; held: number; queued: number; waiting: AutoUpdateItem[];
+    items: AutoUpdateItem[] }>(
+    `/auto-updates${status ? `?status=${status}` : ""}`),
+  save: (c: AutoUpdateConfig) => req<{ ok: boolean; errors: Record<string, string>; config: AutoUpdateConfig }>(
+    "/auto-updates", { method: "PUT", body: JSON.stringify(c) }),
+  send: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
+  discard: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/discard", { method: "POST", body: JSON.stringify({ ids }) }),
+};
+export const testData = {
+  list: () => req<{ customers: TestCustomer[]; orders: TestOrder[]; match_by: string; real: { customers: number; orders: number } }>("/test-data"),
+  addCustomer: (c: { phone: string; name: string; code: string }) => req<TestCustomer>("/test-data/customers", { method: "POST", body: JSON.stringify(c) }),
+  removeCustomer: (phone: string) => req<{ ok: boolean; orders_removed: number }>(`/test-data/customers/${phone}`, { method: "DELETE" }),
+  addOrder: (o: TestOrderIn) => req<TestOrder>("/test-data/orders", { method: "POST", body: JSON.stringify(o) }),
+  editOrder: (id: number, o: TestOrderIn) => req<TestOrder>(`/test-data/orders/${id}`, { method: "PUT", body: JSON.stringify(o) }),
+  removeOrder: (id: number) => req<{ ok: boolean }>(`/test-data/orders/${id}`, { method: "DELETE" }),
+  removeAll: () => req<{ ok: boolean; customers_removed: number; orders_removed: number }>("/test-data", { method: "DELETE" }),
+};
+// ---------------- Overview: conversations ----------------
+export interface InsightFilters {
+  days?: number; date_from?: string; date_to?: string;
+  q?: string; answered?: string; outcome?: string; language?: string; known?: string;
+  handover?: string; workflow?: string; delivered?: string; problems?: string;
+  sort?: string; limit?: number; offset?: number;
+}
+/** One number's whole story inside the chosen dates. */
+export interface ConversationRow {
+  phone: string; name: string | null; known: boolean; signed_up: boolean;
+  language: string; step: string;
+  first_at: string | null; last_at: string | null;
+  inbound: number; outbound: number; bot: number; workflow: number; ai: number; agent: number;
+  delivered: number; problems: number; voice: number;
+  /** any of "bot" | "workflow" | "person"; empty when nothing was sent back */
+  answered_by: string[];
+  last_outcome: string;
+  workflows: string[]; workflow_titles: string[];
+  with_person_now: boolean; assignee: string | null;
+}
+export interface InsightTotals {
+  people: number; messages_in: number; messages_out: number; delivered: number;
+  bot_only: number; with_workflow: number; with_person: number; with_person_now: number;
+  unknown_numbers: number; signed_up: number; problems: number; voice: number;
+  /** how many of `people` the filters kept */
+  kept: number;
+}
+export interface Insights {
+  range: { from: string; to: string; days: number };
+  totals: InsightTotals;
+  per_day: { date: string; in: number; out: number; bot: number; workflow: number; person: number }[];
+  outcomes: { outcome: string; count: number }[];
+  workflows: { key: string; title: string; people: number; messages: number; delivered: number }[];
+  team: { key: string; people: number; messages: number; delivered: number }[];
+  languages: { key: string; people: number; messages: number; delivered: number }[];
+  rows: ConversationRow[];
+  shown: number; offset: number; session_timeout_min: number;
+}
+
 export interface Outbound { phone: string; text: string; kind: string; at: string; options?: MenuOptions; sent?: boolean }
 export interface QueueRow { id: number; phone: string; status: string; attempts: number; error: string | null; created_at: string; updated_at: string }
 export interface SimResult {
   queued: { status: string; queue_id?: number; reason?: string }; queue_status?: string; queue_error?: string | null;
   inbound: Msg | null; reply: Msg | null; replies?: Msg[]; session: SessionRow | null;
 }
+
+// ======================= accounts and system controls =======================
+export type Role = "owner" | "admin" | "agent";
+export interface UserInfo {
+  id: number | null; role: Role; username: string; name: string; phone?: string | null; email?: string | null;
+  team_member_id?: number | null; active?: boolean; locked?: boolean; locked_until?: string | null;
+  must_change_password?: boolean; created_at?: string | null; last_login_at?: string | null;
+}
+export interface SessionOut { token: string; user: UserInfo }
+export interface LoginOut extends Partial<SessionOut> { otp_required?: boolean; challenge_id?: string; sent_to?: string }
+
+export const auth = {
+  state: () => at<{ needs_setup: boolean; otp_channel: string }>("/admin/api/auth", "/state"),
+  setup: (body: { admin_key: string; name: string; username: string; phone: string; email: string; password: string }) =>
+    at<SessionOut>("/admin/api/auth", "/setup", { method: "POST", body: JSON.stringify(body) }),
+  login: (login: string, password: string) =>
+    at<LoginOut>("/admin/api/auth", "/login", { method: "POST", body: JSON.stringify({ login, password, device_id: deviceId() }) }),
+  otp: (challenge_id: string, code: string) =>
+    at<SessionOut>("/admin/api/auth", "/otp", { method: "POST", body: JSON.stringify({ challenge_id, code, device_id: deviceId() }) }),
+  me: () => at<{ user: UserInfo; setup: boolean }>("/admin/api/auth", "/me"),
+  logout: () => at<{ ok: boolean }>("/admin/api/auth", "/logout", { method: "POST" }),
+  changePassword: (current: string, next: string) =>
+    at<SessionOut>("/admin/api/auth", "/password", { method: "POST", body: JSON.stringify({ current, new: next }) }),
+  stepupStart: (action: string, password: string) =>
+    at<{ challenge_id: string; sent_to: string; what: string }>("/admin/api/auth", "/stepup/start", { method: "POST", body: JSON.stringify({ action, password }) }),
+  stepupFinish: (action: string, challenge_id: string, code: string) =>
+    at<{ stepup_token: string }>("/admin/api/auth", "/stepup/finish", { method: "POST", body: JSON.stringify({ action, challenge_id, code }) }),
+  actions: () => at<Record<string, string>>("/admin/api/auth", "/actions"),
+};
+
+export interface UserIn { role: Role; name: string; username: string; phone?: string; email?: string; password: string; active?: boolean }
+export const people = {
+  list: () => req<UserInfo[]>("/users"),
+  create: (body: UserIn) => req<UserInfo>("/users", { method: "POST", body: JSON.stringify(body) }),
+  edit: (id: number, body: Partial<UserIn> & { unlock?: boolean }) => req<UserInfo>(`/users/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  remove: (id: number) => req<{ ok: boolean }>(`/users/${id}`, { method: "DELETE" }),
+};
+
+export type BotTarget = "all" | "bot" | "workflows";
+export interface BotState { mode: "live" | "offline"; bot: "live" | "offline"; workflows: "live" | "offline"; changed_at: string | null; changed_by: string | null; reason: string | null; test_numbers: string[] }
+export interface WatiLive {
+  state: "up" | "down" | "unknown" | "simulated"; since: string | null; reason: string; last_ok_at: string | null;
+  last_fail_at: string | null; last_inbound_at: string | null; last_check_at: string | null;
+}
+export interface Recipient { id: number; email: string; name: string | null; topics: string[]; active: boolean }
+export interface ActivityItem {
+  id: number; at: string; actor_id: number | null; actor: string; role: string | null; ip: string | null; user_agent: string | null;
+  category: string; action: string; target: string | null; ok: boolean; detail: Record<string, unknown>; hash: string;
+}
+export interface ActivityFilters { q?: string; category?: string; actor?: string; ok?: string; date_from?: string; date_to?: string; limit?: number; offset?: number }
+export interface BackupStatus {
+  configured: boolean; error: string | null; time: string; keep_days: number;
+  files: { id: string; name: string; size: number; created: string }[];
+  runs: { id: number; at: string | null; ok: boolean; error: string | null; file: string | null; notes: string[] }[];
+}
+export interface Release { version: string; date: string; items: string[] }
+
+function qs2(f: Record<string, unknown>): string {
+  const p = Object.entries(f).filter(([, v]) => v !== undefined && v !== "" && v !== null).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`);
+  return p.length ? `?${p.join("&")}` : "";
+}
+
+export const system = {
+  bot: () => req<BotState>("/system/bot"),
+  setBot: (mode: "live" | "offline", reason = "", target: BotTarget = "all") =>
+    req<BotState>("/system/bot", { method: "POST", body: JSON.stringify({ mode, reason, target }) }),
+  wati: () => req<WatiLive>("/system/wati"),
+  watiHistory: () => req<{ at: string; state: string; reason: string | null }[]>("/system/wati/history"),
+  watiCheck: () => req<WatiLive>("/system/wati/check", { method: "POST" }),
+  topics: () => req<{ key: string; label: string }[]>("/system/alerts/topics"),
+  recipients: () => req<Recipient[]>("/system/alerts/recipients"),
+  saveRecipient: (r: Omit<Recipient, "id" | "name"> & { name?: string }, id?: number) =>
+    req<Recipient>(id ? `/system/alerts/recipients/${id}` : "/system/alerts/recipients", { method: id ? "PUT" : "POST", body: JSON.stringify(r) }),
+  removeRecipient: (id: number) => req<{ ok: boolean }>(`/system/alerts/recipients/${id}`, { method: "DELETE" }),
+  testEmail: (email: string) => req<{ ok: boolean; detail: string }>("/system/alerts/test", { method: "POST", body: JSON.stringify({ email }) }),
+  sentEmails: () => req<{ id: number; at: string; to: string; topic: string | null; subject: string; ok: boolean; error: string | null }[]>("/system/alerts/sent"),
+  activity: (f: ActivityFilters) => req<{ total: number; items: ActivityItem[]; categories: string[] }>(`/system/activity${qs2(f as Record<string, unknown>)}`),
+  verifyActivity: () => req<{ ok: boolean; checked: number; broken_at: number | null }>("/system/activity/verify"),
+  exportActivity: (f: ActivityFilters, kind: "json" | "csv") =>
+    download(`/system/activity/export.${kind}${qs2({ ...f, limit: undefined, offset: undefined } as Record<string, unknown>)}`, `activity-log.${kind}`),
+  recovery: () => req<{ retry_minutes: number[]; imports: Record<string, { failing: boolean; first_failed_at: string | null; retries_done: number; next_retry_at: string | null; last_error: string | null; gave_up: boolean }> }>("/system/recovery"),
+  backups: () => req<BackupStatus>("/system/backups"),
+  backupTest: () => req<{ ok: boolean; detail: string }>("/system/backups/test", { method: "POST" }),
+  backupRun: () => req<{ ok: boolean; error: string | null; notes: string[] }>("/system/backups/run", { method: "POST" }),
+  restore: (file_id: string) => req<{ restored: Record<string, number> }>("/system/backups/restore", { method: "POST", body: JSON.stringify({ file_id }) }),
+  restoreUpload: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{ restored: Record<string, number> }>("/system/backups/restore-upload", { method: "POST", body: fd });
+  },
+  version: () => req<{ version: string; released: string; commit: string | null; branch: string | null; changes: Release[] }>("/system/version"),
+};
+

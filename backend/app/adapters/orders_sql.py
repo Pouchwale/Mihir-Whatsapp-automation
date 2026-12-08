@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 
 from sqlalchemy import create_engine, text
 
@@ -32,4 +34,16 @@ class SqlSource:
 
     async def fetch(self) -> FetchResult:
         rows = await asyncio.to_thread(self._run)
-        return FetchResult(rows, f"{self.describe()} ({len(rows)} rows)")
+        return FetchResult(rows, f"{self.describe()} ({len(rows)} rows)", raw=_as_csv(rows), suffix="csv")
+
+
+def _as_csv(rows: list[dict]) -> bytes:
+    """A query answers with rows, not a file, so the backup is written as CSV - openable anywhere."""
+    if not rows:
+        return b""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(rows[0]), extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow({k: ("" if v is None else v) for k, v in r.items()})
+    return buf.getvalue().encode("utf-8-sig")  # the BOM keeps Excel happy with Gujarati / Hindi

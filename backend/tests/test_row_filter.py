@@ -1,0 +1,108 @@
+"""Order rows kept by panel: Panels must include Front (the real pouch report's values)."""
+from app.services import row_filter
+
+PANELS = (["Front+Back"] * 24 + ["Front+Back+Gusset"] * 22 + ["Gusset"] * 15 + ["Back"] * 15
+          + ["Roll Form"] * 14 + ["Front+Gusset"] * 8 + ["Front"] * 7)
+ROWS = [{"SO No.": str(i), "Panels": p} for i, p in enumerate(PANELS)]
+
+
+def test_front_keeps_every_row_that_has_front_and_hides_the_rest():
+    f = row_filter.apply(ROWS + [{"SO No.": "x", "Panels": ""}, {"SO No.": "y"}], "Panels", "Front")
+    assert f.kept == 61 and f.left_out == 46
+    assert {r["Panels"] for r in f.rows} == {"Front+Back", "Front+Back+Gusset", "Front+Gusset", "Front"}
+    assert f.left_out_by_value == {"Gusset": 15, "Back": 15, "Roll Form": 14, "(blank)": 2}
+    assert "61 of 107 rows kept - Panels must include Front" in f.note()
+
+
+def test_order_capitals_and_spaces_do_not_matter():
+    rows = [{"panels": "back + FRONT"}, {"panels": " front "}, {"panels": "Frontier"}]
+    assert row_filter.apply(rows, " Panels ", ["front"]).kept == 2
+
+
+def test_any_and_all_of_several_ticked_parts():
+    assert row_filter.apply(ROWS, "Panels", "Front, Roll Form").kept == 75
+    assert row_filter.apply(ROWS, "Panels", "Front, Gusset", mode="all").kept == 30
+
+
+def test_off_when_nothing_is_ticked_and_a_missing_column_is_an_error():
+    assert row_filter.apply(ROWS, "Panels", "").kept == len(ROWS)
+    assert not row_filter.apply(ROWS, "", "Front").on
+    f = row_filter.apply(ROWS, "Panel type", "Front")
+    assert f.error and "Panel type" in f.error and f.kept == len(ROWS)
+
+
+def test_choices_list_the_parts_with_row_counts():
+    c = row_filter.choices(ROWS + [{"SO No.": "z", "Panels": ""}])
+    assert "SO No." not in c  # every value different: not a filter column
+    got = {x["value"]: x["rows"] for x in c["Panels"]["parts"]}
+    assert got == {"Front": 61, "Back": 61, "Gusset": 45, "Roll Form": 14, "": 1}
+    whole = {x["value"]: x["rows"] for x in c["Panels"]["values"]}
+    assert whole["Front+Back"] == 24 and whole["Roll Form"] == 14 and whole[""] == 1
+
+
+# ---------------- through the real import ----------------
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
+
+from app.config import get_settings  # noqa: E402
+from app.db import session_scope  # noqa: E402
+from app.jobs import order_refresh  # noqa: E402
+from app.models import OrderCache  # noqa: E402
+
+GEN = Path(__file__).parent / "_generated"
+ORIGINAL = GEN / "orders_dummy.json"
+
+
+def _rel(p: Path) -> str:
+    return p.relative_to(Path(__file__).parent.parent).as_posix()
+
+
+async def _real_orders() -> int:
+    async with session_scope() as db:
+        return await db.scalar(select(func.count()).select_from(OrderCache).where(OrderCache.is_test.isnot(True)))
+
+
+@pytest.fixture
+async def panelled(monkeypatch):
+    doc = json.loads(ORIGINAL.read_text(encoding="utf-8"))
+    cycle = ["Front+Back", "Back", "", "Roll Form"]
+    for i, r in enumerate(doc["data"]):
+        r["Panels"] = cycle[i % 4]
+    path = GEN / "orders_panels.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    s = get_settings()
+    monkeypatch.setattr(s, "orders_source", "file")
+    monkeypatch.setattr(s, "orders_file_path", _rel(path))
+    yield len(doc["data"]), sum(1 for i in range(len(doc["data"])) if i % 4 == 0)
+    monkeypatch.setattr(s, "orders_filter_values", "")
+    monkeypatch.setattr(s, "orders_file_path", _rel(ORIGINAL))
+    assert (await order_refresh.run()).ok
+
+
+async def test_refresh_keeps_only_front_rows_and_says_so(panelled, monkeypatch):
+    total, with_front = panelled
+    s = get_settings()
+    monkeypatch.setattr(s, "orders_filter_column", "Panels")
+    monkeypatch.setattr(s, "orders_filter_values", "Front")
+    run = await order_refresh.run()
+    assert run.ok, run.error
+    assert await _real_orders() == with_front
+    assert f"{with_front} of {total} rows kept - Panels must include Front" in run.warnings
+
+    p = await order_refresh.test_fetch(s.model_copy())
+    assert p.ok and p.mapped == with_front and p.row_filter["left_out"] == total - with_front
+    assert {c["value"] for c in p.column_choices["Panels"]["parts"]} == {"Front", "Back", "Roll Form", ""}
+
+
+async def test_a_filter_that_leaves_nothing_keeps_the_last_good_orders(panelled, monkeypatch):
+    s = get_settings()
+    assert (await order_refresh.run()).ok
+    before = await _real_orders()
+    monkeypatch.setattr(s, "orders_filter_column", "Panels")
+    monkeypatch.setattr(s, "orders_filter_values", "Gusset")
+    run = await order_refresh.run()
+    assert not run.ok and "left no rows" in run.error
+    assert await _real_orders() == before

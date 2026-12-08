@@ -1,0 +1,189 @@
+{
+ "schema": 1,
+ "title": "New enquiry or sample (facility)",
+ "description": "For numbers not on your customer list: their need, name and requirement, then Sales takes over. They are added to the New customers list.",
+ "start": "need",
+ "settings": {
+  "multilingual": true,
+  "idle_minutes": 30,
+  "triggers": {
+   "keywords": [],
+   "menu": {
+    "enabled": true,
+    "label": {
+     "en": "New enquiry / sample",
+     "hi": "नई पूछताछ / सैंपल",
+     "gu": "નવી પૂછપરછ / સેમ્પલ"
+    },
+    "group": "",
+    "audience": "new",
+    "description": {
+     "en": "Tell us what you need - our sales team will reply",
+     "hi": "बताइए आपको क्या चाहिए - सेल्स टीम जवाब देगी",
+     "gu": "જણાવો તમારે શું જોઈએ છે - સેલ્સ ટીમ જવાબ આપશે"
+    }
+   },
+   "unknown_customer": false,
+   "main": false
+  }
+ },
+ "nodes": [
+  {
+   "id": "need",
+   "type": "question",
+   "title": "Enquiry or sample",
+   "x": 40,
+   "y": 40,
+   "store": "need",
+   "text": {
+    "en": "Happy to help! What would you like?",
+    "hi": "ज़रूर! आपको क्या चाहिए?",
+    "gu": "ચોક્કસ! તમારે શું જોઈએ છે?"
+   },
+   "input": {
+    "kind": "buttons",
+    "options": [
+     {
+      "value": "enquiry",
+      "label": {
+       "en": "Price / new order",
+       "hi": "कीमत / नया ऑर्डर",
+       "gu": "કિંમત / નવો ઓર્ડર"
+      }
+     },
+     {
+      "value": "sample",
+      "label": {
+       "en": "Get a sample",
+       "hi": "सैंपल चाहिए",
+       "gu": "સેમ્પલ જોઈએ"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "q_name",
+   "type": "question",
+   "title": "Their name",
+   "x": 380,
+   "y": 40,
+   "store": "name",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "Please tell us your name and company name.",
+    "hi": "कृपया अपना नाम और कंपनी का नाम बताएं।",
+    "gu": "કૃપા કરીને તમારું નામ અને કંપનીનું નામ જણાવો."
+   }
+  },
+  {
+   "id": "q_req",
+   "type": "question",
+   "title": "What they need",
+   "x": 720,
+   "y": 40,
+   "store": "requirement",
+   "input": {
+    "kind": "text"
+   },
+   "text": {
+    "en": "What do you need? (product, size, quantity, city)",
+    "hi": "आपको क्या चाहिए? (प्रोडक्ट, साइज़, मात्रा, शहर)",
+    "gu": "તમારે શું જોઈએ છે? (પ્રોડક્ટ, સાઇઝ, જથ્થો, શહેર)"
+   }
+  },
+  {
+   "id": "tag",
+   "type": "tags",
+   "title": "Tag: new lead",
+   "x": 1060,
+   "y": 40,
+   "tags": [
+    "new lead"
+   ],
+   "remove": false
+  },
+  {
+   "id": "thanks",
+   "type": "message",
+   "title": "Thank you",
+   "x": 1400,
+   "y": 40,
+   "text": {
+    "en": "Thank you, {name}! Our sales team will contact you soon.",
+    "hi": "धन्यवाद, {name}! हमारी सेल्स टीम जल्द ही आपसे संपर्क करेगी।",
+    "gu": "આભાર, {name}! અમારી સેલ્સ ટીમ જલ્દી જ તમારો સંપર્ક કરશે."
+   }
+  },
+  {
+   "id": "to_sales",
+   "type": "assign",
+   "title": "Give it to Sales (set your WATI team)",
+   "x": 1740,
+   "y": 40,
+   "to": "team",
+   "teams": [
+    "Sales"
+   ],
+   "email": ""
+  },
+  {
+   "id": "to_sales_busy",
+   "type": "end",
+   "title": "Team not reachable",
+   "x": 2080,
+   "y": 40,
+   "text": {
+    "en": "Our team is busy right now. We will get back to you within working hours.",
+    "hi": "हमारी टीम अभी व्यस्त है। हम कामकाजी समय में आपसे संपर्क करेंगे।",
+    "gu": "અમારી ટીમ અત્યારે વ્યસ્ત છે. અમે કામકાજના સમયમાં તમારો સંપર્ક કરીશું."
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "to_sales",
+   "port": "on_error",
+   "to": "to_sales_busy"
+  },
+  {
+   "id": "e2",
+   "from": "need",
+   "port": "opt:enquiry",
+   "to": "q_name"
+  },
+  {
+   "id": "e3",
+   "from": "need",
+   "port": "opt:sample",
+   "to": "q_name"
+  },
+  {
+   "id": "e4",
+   "from": "q_name",
+   "port": "next",
+   "to": "q_req"
+  },
+  {
+   "id": "e5",
+   "from": "q_req",
+   "port": "next",
+   "to": "tag"
+  },
+  {
+   "id": "e6",
+   "from": "tag",
+   "port": "next",
+   "to": "thanks"
+  },
+  {
+   "id": "e7",
+   "from": "thanks",
+   "port": "next",
+   "to": "to_sales"
+  }
+ ]
+}

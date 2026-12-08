@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import random
+from datetime import timedelta
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db import get_db, session_scope
 from ..jobs import queue_worker
-from ..models import InboundQueue, MessageLog, WebhookLog
+from ..models import InboundQueue, MessageLog, WebhookLog, utcnow
 from ..services import alerts, rate_limit
 from ..services.processor import extract_message
 
@@ -22,6 +23,21 @@ log = structlog.get_logger(__name__)
 router = APIRouter()
 
 IGNORED_EVENTS = {"sentMessageDELIVERED", "sentMessageREAD", "sentMessageREPLIED", "templateMessageSent", "sessionMessageSent", "message_sent"}
+# The events that are a customer writing to us. A WATI webhook can be set to send many others, and
+# some carry the customer's number too - those are ignored. A NEW contact's first message comes twice,
+# as "newContactMessageReceived" and as "message", and NOT always under the same id (seen live on
+# 7 Dec: the bot answered one report and a workflow the other, so the customer got two answers). So a
+# new-contact report waits a few seconds and is dropped when "message" reports that number's message
+# (queue_worker.py). On its own - some accounts send only it for a first-timer - it is answered.
+# Payloads without an eventType (the simulator, older accounts) are messages.
+CUSTOMER_EVENTS = {"message", "newContactMessageReceived"}
+NEW_CONTACT = "newContactMessageReceived"
+# How long a new-contact event waits for the same message to arrive as "message", and how close
+# together two reports count as one message.
+NEW_CONTACT_HOLD = timedelta(seconds=6)
+SAME_MESSAGE_WINDOW = timedelta(seconds=20)
+# Message types that are not something to answer: a 👍 on one of our messages, a deleted message ...
+NOT_A_MESSAGE = {"reaction", "unsupported", "revoked", "deleted", "ephemeral", "system", "e2e_notification", "call_log"}
 MAX_BODY = 64 * 1024  # a WATI message payload is a couple of KB; anything larger is not one
 KEEP_WEBHOOK_LOGS = 500
 # WATI retries a non-200 and disables the webhook after enough CONSECUTIVE failures. We spend a few
@@ -95,12 +111,21 @@ async def _record_call(status: int, outcome: str, reason: str = "", client_ip: s
 
 async def enqueue(db: AsyncSession, payload: dict) -> dict:
     """Shared by the webhook and the simulator. Returns {"status": ..., "queue_id": ...}."""
-    if payload.get("owner") is True or payload.get("eventType") in IGNORED_EVENTS:
+    event = str(payload.get("eventType") or "").strip()
+    if payload.get("owner") is True or event in IGNORED_EVENTS:
         return {"status": "ignored", "reason": "not a customer message"}
+    if event and event not in CUSTOMER_EVENTS:
+        return {"status": "ignored", "reason": f'"{event}" is not a customer message (only a received message is)'}
     phone, msg_type, text, media = extract_message(payload)
     if not phone:
         return {"status": "ignored", "reason": "no waId"}
-    msg_id = str(payload.get("id") or payload.get("whatsappMessageId") or "").strip() or None
+    if msg_type in NOT_A_MESSAGE:
+        return {"status": "ignored", "reason": f"a {msg_type}, nothing to answer"}
+    if msg_type in ("text", "interactive") and not (text or "").strip():
+        return {"status": "ignored", "reason": "an empty message, nothing to answer"}
+    # WhatsApp's own id for the message first: it is the same however many times, or however, WATI
+    # reports that one message. WATI's "id" only as a fallback.
+    msg_id = str(payload.get("whatsappMessageId") or payload.get("id") or "").strip() or None
 
     row = MessageLog(wati_msg_id=msg_id, phone_e164=phone, direction="in", msg_type=msg_type, text=text if msg_type == "text" else (text or media))
     db.add(row)
@@ -110,7 +135,8 @@ async def enqueue(db: AsyncSession, payload: dict) -> dict:
         await db.rollback()
         log.info("webhook_duplicate", wati_msg_id=msg_id, phone_e164=phone)
         return {"status": "duplicate", "wati_msg_id": msg_id}
-    q = InboundQueue(message_log_id=row.id, phone_e164=phone, payload=json.dumps(payload, ensure_ascii=False))
+    q = InboundQueue(message_log_id=row.id, phone_e164=phone, payload=json.dumps(payload, ensure_ascii=False),
+                     hold_until=utcnow() + NEW_CONTACT_HOLD if event == NEW_CONTACT else None)
     db.add(q)
     await db.commit()
     queue_worker.wake.set()
@@ -122,7 +148,8 @@ async def _bad_token(reason: str, client_ip: str) -> None:
     outcome for an unauthenticated caller but means a genuine token fix also needs a re-registration."""
     await _record_call(401, "rejected", reason, client_ip)
     rate_limit.note_webhook_auth_failure(client_ip)
-    await alerts.notify_throttled("webhook_bad_token", "A call to the webhook was refused", reason, level="warning")
+    await alerts.notify_throttled("webhook_bad_token", "A call to the webhook was refused", reason, level="warning",
+                                  topic="security")
     raise HTTPException(status_code=401, detail="bad token")
 
 
@@ -157,6 +184,9 @@ async def wati_webhook(request: Request, db: AsyncSession = Depends(get_db)):
             f"({len(expected)} characters) on this server. Re-register the webhook with the current value.",
             client_ip)
     rate_limit.note_webhook_authenticated(client_ip)
+    from ..services import wati_status
+
+    wati_status.note_inbound()
 
     # From here the caller IS WATI, so a non-200 costs us deliveries. Absorb what we can.
     declared = request.headers.get("content-length")

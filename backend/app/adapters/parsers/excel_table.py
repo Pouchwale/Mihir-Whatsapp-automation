@@ -27,6 +27,15 @@ def parse(body: bytes, sheet: str | None = None) -> list[dict]:
         rows = [list(r) for r in ws.iter_rows(values_only=True)]
         wb.close()
         return _rows_to_dicts(rows)
+    head = body[:400].lstrip().lower()
+    if head.startswith((b"<!doctype", b"<html", b"<?xml")):
+        # The most common way to get here: a share link that answered with a login / preview page.
+        # xlrd would say "Expected BOF record; found b'<!DOCTYP'", which tells nobody what to fix.
+        raise ValueError("this is a web page, not an Excel file. If it came from a Dropbox, Google Drive or "
+                         "OneDrive link, the link needs a login or is incomplete: copy the full share link "
+                         "(set to 'Anyone with the link') and paste it again.")
+    if not head:
+        raise ValueError("the file is empty")
     # legacy .xls
     import xlrd
 

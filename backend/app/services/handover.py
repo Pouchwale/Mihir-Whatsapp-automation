@@ -15,7 +15,8 @@ import structlog
 from sqlalchemy import select
 
 from ..config import get_settings
-from ..models import AgentHandover, Customer, WorkflowRun, utcnow
+from ..models import AgentHandover, Customer, TeamMember, WorkflowRun, utcnow
+from . import team
 
 log = structlog.get_logger(__name__)
 
@@ -34,13 +35,14 @@ async def active(db, phone: str) -> AgentHandover | None:
     return row
 
 
-async def start(db, phone: str, assignee: str = "", source: str = "") -> AgentHandover:
+async def start(db, phone: str, assignee: str = "", source: str = "", assignee_id: int | None = None) -> AgentHandover:
     row = await db.get(AgentHandover, phone)
     if row is None:
         row = AgentHandover(phone_e164=phone)
         db.add(row)
     now = utcnow()
     row.active, row.assignee, row.source = True, assignee[:255] or None, source[:120] or None
+    row.assignee_id, row.assigned_at = assignee_id, now
     row.started_at, row.last_message_at, row.ended_at, row.end_reason = now, now, None, None
     # Whatever workflow the customer was in stops here; after the hand-back they start fresh.
     run = await db.get(WorkflowRun, phone)
@@ -48,6 +50,20 @@ async def start(db, phone: str, assignee: str = "", source: str = "") -> AgentHa
         run.status, run.due_at = "done", None
         run.last_key, run.last_finished_at = run.workflow_key, now
     log.info("handed_to_person", phone=phone, assignee=assignee, source=source)
+    return row
+
+
+async def reassign(db, phone: str, assignee: str = "", assignee_id: int | None = None) -> AgentHandover | None:
+    """Pass a chat someone already has to somebody else.
+
+    The hand-over itself is not restarted: how long the customer has been waiting for a person is
+    what matters to them, and it does not reset because the chat changed hands inside your team.
+    Only `assigned_at` moves."""
+    row = await active(db, phone)
+    if row is None:
+        return None
+    row.assignee, row.assignee_id, row.assigned_at = assignee[:255] or None, assignee_id, utcnow()
+    log.info("handover_reassigned", phone=phone, assignee=assignee)
     return row
 
 
@@ -75,9 +91,12 @@ async def list_active(db) -> list[dict]:
             continue
         customer = await db.get(Customer, r.phone_e164)
         last = r.last_message_at or r.started_at
+        member = await db.get(TeamMember, r.assignee_id) if r.assignee_id else None
+        kind, value = team.target_of(member)
         out.append({
             "phone": r.phone_e164, "customer_name": customer.customer_name if customer else None,
-            "assignee": r.assignee or "", "source": r.source or "",
+            "assignee": r.assignee or "", "assignee_id": r.assignee_id, "source": r.source or "",
+            "wati_kind": kind, "wati_target": value, "assigned_at": _iso(r.assigned_at),
             "started_at": _iso(r.started_at), "last_message_at": _iso(r.last_message_at),
             "returns_at": _iso(last + timedelta(hours=hours)) if hours and last else None,
         })

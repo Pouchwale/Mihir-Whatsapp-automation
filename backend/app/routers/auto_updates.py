@@ -1,0 +1,85 @@
+"""Order auto-updates (services/auto_updates.py): settings, the log, and held updates.
+
+  GET  /admin/api/auto-updates            settings, what can be watched, the latest updates
+  PUT  /admin/api/auto-updates            save settings
+  POST /admin/api/auto-updates/send       send waiting updates now (held, or queued for the daily send) {ids}
+  POST /admin/api/auto-updates/discard    discard waiting updates {ids}
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import get_db
+from ..models import OrderUpdate, User
+from ..services import activity, auto_updates
+from .admin import require_admin
+
+router = APIRouter(prefix="/admin/api/auto-updates", dependencies=[Depends(require_admin)])
+
+
+class SettingsIn(BaseModel):
+    enabled: bool = False
+    watch: list[str] = []
+    new_lines: bool = False
+    template: str = ""
+    language: str = ""
+    params: dict[str, str] = {}
+    audience: str = "test"
+    max_batch: int = 50
+    mode: str = "auto"
+    daily_time: str = "18:00"
+    customers: list[str] = []
+
+
+class IdsIn(BaseModel):
+    ids: list[int]
+
+
+def _who(user: User | None) -> str:
+    return user.name if user else "admin"
+
+
+@router.get("")
+async def overview(status: str = "", db: AsyncSession = Depends(get_db)):
+    held = await db.scalar(select(func.count(OrderUpdate.id)).where(OrderUpdate.status == "held"))
+    queued = await db.scalar(select(func.count(OrderUpdate.id)).where(OrderUpdate.status == "queued"))
+    waiting = await auto_updates.recent(db, limit=2000, statuses=auto_updates.WAITING)
+    return {"config": auto_updates.config(), "watchable": auto_updates.watchable(), "held": held or 0,
+            "queued": queued or 0, "waiting": waiting, "items": await auto_updates.recent(db, status=status)}
+
+
+@router.put("")
+async def save(body: SettingsIn, user: User | None = Depends(require_admin)):
+    cfg, errors = await auto_updates.save(body.model_dump(), _who(user))
+    return {"ok": not errors, "errors": errors, "config": cfg}
+
+
+@router.post("/send")
+async def send_held(body: IdsIn, db: AsyncSession = Depends(get_db), user: User | None = Depends(require_admin)):
+    rows = (await db.execute(select(OrderUpdate.id, OrderUpdate.status).where(
+        OrderUpdate.id.in_(body.ids), OrderUpdate.status.in_(auto_updates.WAITING)))).all()
+    ids = [r.id for r in rows]
+    if not ids:
+        raise HTTPException(400, "None of these updates is waiting to be sent.")
+    if not auto_updates.config()["template"]:
+        raise HTTPException(400, "Choose the WhatsApp template first.")
+    await db.commit()
+    held = [r.id for r in rows if r.status == "held"]
+    queued = [r.id for r in rows if r.status == "queued"]
+    bid = None
+    if held:
+        bid = await auto_updates.send(held, by=_who(user))
+    if queued:  # through the daily merge: one message per line, with its latest details
+        bid = await auto_updates.send_daily(by=_who(user), only=queued) or bid
+    await activity.record("bot", "order_updates_released", target=str(len(ids)), detail={"ids": ids[:200], "broadcast": bid})
+    return {"ok": True, "count": len(ids), "broadcast_id": bid}
+
+
+@router.post("/discard")
+async def discard(body: IdsIn, user: User | None = Depends(require_admin)):
+    n = await auto_updates.discard(body.ids, by=_who(user))
+    await activity.record("bot", "order_updates_discarded", target=str(n), detail={"ids": body.ids[:200]})
+    return {"ok": True, "count": n}

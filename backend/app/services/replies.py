@@ -14,9 +14,9 @@ _COMPANY = "Gujarat Printpack Publication Private Limited"
 _T: dict[str, dict[str, str]] = {
     # ---- first contact in a new window (language not known yet: one text for everyone) ----
     "welcome_first": {
-        "en": f"Hello, thank you for contacting {_COMPANY}. We are happy to help you with your order status.",
-        "hi": f"Hello, thank you for contacting {_COMPANY}. We are happy to help you with your order status.",
-        "gu": f"Hello, thank you for contacting {_COMPANY}. We are happy to help you with your order status.",
+        "en": "Hello {customer_name}, thank you for contacting " + _COMPANY + ". We are happy to help you with your order status.",
+        "hi": "Hello {customer_name}, thank you for contacting " + _COMPANY + ". We are happy to help you with your order status.",
+        "gu": "Hello {customer_name}, thank you for contacting " + _COMPANY + ". We are happy to help you with your order status.",
     },
     "ask_language": {
         "en": "Please choose your language.\nकृपया अपनी भाषा चुनें।\nકૃપા કરીને તમારી ભાષા પસંદ કરો.",
@@ -106,6 +106,30 @@ _T: dict[str, dict[str, str]] = {
         "hi": "क्षमा करें, इस नंबर से आपकी जानकारी सत्यापित नहीं हो सकी। कृपया हमारी टीम से {support} पर संपर्क करें, हम आपकी सहायता करेंगे।",
         "gu": "માફ કરશો, આ નંબર પરથી તમારી વિગતો ચકાસી શકાઈ નથી. કૃપા કરીને અમારી ટીમનો {support} પર સંપર્ક કરો, અમે તમારી મદદ કરીશું.",
     },
+    "new_number": {
+        "en": "Welcome to " + _COMPANY + "! This number is not on our customer list yet, so we cannot show orders "
+              "here. Our team will get in touch with you soon. For anything urgent, contact {support}.",
+        "hi": _COMPANY + " में आपका स्वागत है! यह नंबर अभी हमारी ग्राहक सूची में नहीं है, इसलिए हम यहाँ ऑर्डर नहीं दिखा सकते। "
+              "हमारी टीम जल्द ही आपसे संपर्क करेगी। किसी भी ज़रूरी काम के लिए {support} पर संपर्क करें।",
+        "gu": _COMPANY + " માં આપનું સ્વાગત છે! આ નંબર હજી અમારી ગ્રાહક યાદીમાં નથી, તેથી અમે અહીં ઓર્ડર બતાવી શકતા નથી. "
+              "અમારી ટીમ ટૂંક સમયમાં તમારો સંપર્ક કરશે. કોઈ પણ તાત્કાલિક કામ માટે {support} પર સંપર્ક કરો.",
+    },
+    "bot_offline": {
+        "en": "Hello {customer_name}, thank you for your message. Our team will reply to you soon. "
+              "For anything urgent, contact {support}.",
+        "hi": "नमस्ते {customer_name}, आपके संदेश के लिए धन्यवाद। हमारी टीम जल्द ही आपको जवाब देगी। "
+              "किसी भी ज़रूरी काम के लिए {support} पर संपर्क करें।",
+        "gu": "નમસ્તે {customer_name}, તમારા સંદેશ બદલ આભાર. અમારી ટીમ ટૂંક સમયમાં તમને જવાબ આપશે. "
+              "કોઈ પણ તાત્કાલિક કામ માટે {support} પર સંપર્ક કરો.",
+    },
+    "bot_offline_new": {
+        "en": "Welcome to " + _COMPANY + "! Thank you for your message. Our team will reply to you soon. "
+              "For anything urgent, contact {support}.",
+        "hi": _COMPANY + " में आपका स्वागत है! आपके संदेश के लिए धन्यवाद। हमारी टीम जल्द ही आपको जवाब देगी। "
+              "किसी भी ज़रूरी काम के लिए {support} पर संपर्क करें।",
+        "gu": _COMPANY + " માં આપનું સ્વાગત છે! તમારા સંદેશ બદલ આભાર. અમારી ટીમ ટૂંક સમયમાં તમને જવાબ આપશે. "
+              "કોઈ પણ તાત્કાલિક કામ માટે {support} પર સંપર્ક કરો.",
+    },
     "new_customer_pending": {
         "en": "Welcome back! We have your details and our team will be in touch soon. Once your account is set up you can check your order status here. For anything urgent, contact {support}.",
         "hi": "फिर से स्वागत है! हमारे पास आपकी जानकारी है और हमारी टीम जल्द ही आपसे संपर्क करेगी। आपका खाता बनने के बाद आप यहीं अपने ऑर्डर का स्टेटस देख सकेंगे। किसी भी ज़रूरी काम के लिए {support} पर संपर्क करें।",
@@ -132,7 +156,7 @@ _T: dict[str, dict[str, str]] = {
 }
 
 # These are always sent in all three languages, stacked (spec section 8).
-TRILINGUAL = {"verify_failed", "service_down"}
+TRILINGUAL = {"verify_failed", "service_down", "new_number"}
 # Sent before the customer has chosen a language: one text for everyone (the "en" slot is used).
 NEUTRAL = {"welcome_first", "ask_language"}
 
@@ -154,21 +178,28 @@ class ReplyContext:
 DEFAULTS = _T  # code defaults; admin overrides come from services.templates.registry
 
 
+_NO_NAME = "\u0000"
+
+
 def render_text(text: str, lang: str, ctx: ReplyContext) -> str:
     item = ""
     if ctx.fg_code:
         item = {"en": f", item {ctx.fg_code}", "hi": f", आइटम {ctx.fg_code}", "gu": f", આઇટમ {ctx.fg_code}"}[lang]
-    return text.format(
+    name = (ctx.customer_name or "").strip()
+    out = text.format(
         real_status=ctx.real_status or "",
         so_no=ctx.so_no or "",
         po_no=ctx.po_no or "",
         fg_code=ctx.fg_code or "",
         n_items=ctx.n_items if ctx.n_items is not None else "",
         value=ctx.value or "",
-        customer_name=(ctx.customer_name or "").strip(),
+        customer_name=name or _NO_NAME,
         support=ctx.support,
         item=item,
     )
+    # A customer list without a name column: "Hello {customer_name}, ..." must read "Hello, ...",
+    # not "Hello , ...". Only the space in front of the missing name goes; nothing else is touched.
+    return out.replace(" " + _NO_NAME, "").replace(_NO_NAME, "") if not name else out
 
 
 def _render(template: str, lang: str, ctx: ReplyContext) -> str:
