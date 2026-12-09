@@ -163,3 +163,37 @@ def test_a_source_with_one_origin_is_one_line():
     mr = map_rows(flt.rows, {"so_no": "SO No.", "customer_name": "Customer Name", "real_status": "Real Status (PPC)"})
     per, names = by_source(fr, flt, mr, "file orders.xlsx")
     assert per[0]["name"] == "file orders.xlsx" and per[0]["kept"] == 1 and names == ["file orders.xlsx"]
+
+
+def test_a_line_in_an_open_and_an_archived_report_is_kept_once_with_the_open_status():
+    """SO 34477 / FGSL4185 sat in both label reports; the customer must get the current status."""
+    from app.adapters.orders_base import FetchResult, map_rows
+    from app.jobs.order_refresh import by_source, drop_older_copies
+
+    cols = {"so_no": "SO No.", "customer_name": "Customer Name", "real_status": "Real Status (PPC)", "fg_item_code": "FG Item Code"}
+    def row(so, fg, st):
+        return {"SO No.": so, "Customer Name": "N", "FG Item Code": fg, "Real Status (PPC)": st}
+    archived = [row("34477", "FGSL4185", "DONE|Printing"), row("30000", "FGSL1", "DONE|Cutting")]
+    current = [row("34477", "FGSL4185", "Slitting"), row("34477", "FGSL4183", "Printing")]
+    # archived listed FIRST on purpose: the open report must still win
+    fr = FetchResult(archived + current, "t", sources=[{"name": "bom-label-sleeve-archived", "url": "", "rows": 2},
+                                                       {"name": "bom-label-sleeve-open", "url": "", "rows": 2}])
+    flt = row_filter.apply(fr.raw_rows, "", "")
+    mr = map_rows(flt.rows, cols)
+    per, names = by_source(fr, flt, mr)
+    rows, names = drop_older_copies(mr.rows, names, per)
+    assert [(r.so_no, r.fg_item_code, r.real_status) for r in rows] == [
+        ("30000", "FGSL1", "DONE|Cutting"), ("34477", "FGSL4185", "Slitting"), ("34477", "FGSL4183", "Printing")]
+    assert per[0]["older_copy"] == 1 and per[0]["kept"] == 1 and per[1]["older_copy"] == 0 and per[1]["kept"] == 2
+
+
+def test_two_open_reports_keep_the_first_url_and_one_report_is_left_alone():
+    from app.jobs.order_refresh import drop_older_copies
+    from types import SimpleNamespace as R
+    a, b = R(so_no="1", fg_item_code="X", real_status="old"), R(so_no="1", fg_item_code="X", real_status="new")
+    per = [{"name": "one", "kept": 1, "so": 1}, {"name": "two", "kept": 1, "so": 1}]
+    rows, _ = drop_older_copies([b, a], ["one", "two"], per)
+    assert rows == [b]
+    same = [{"name": "one", "kept": 2, "so": 1}]
+    rows, _ = drop_older_copies([a, b], ["one", "one"], same)
+    assert rows == [a, b]  # inside one report nothing is merged

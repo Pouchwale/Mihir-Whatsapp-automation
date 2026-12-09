@@ -89,6 +89,44 @@ def by_source(fr, flt, mr, fallback: str = "") -> tuple[list[dict], list[str]]:
     return out, [out[i]["name"] for i in kept_from]
 
 
+def _rank(name: str, order: int) -> tuple[int, int]:
+    """Which copy of a line wins: an open/current report before an archived one, then URL order."""
+    return (1 if "archiv" in (name or "").lower() else 0, order)
+
+
+def drop_older_copies(rows: list, names: list[str], per_source: list[dict]) -> tuple[list, list[str]]:
+    """One row per order line (SO + item code) across reports. The same line in an open and an archived
+    report is the same order at two moments; keeping both lets a customer get the old status. Rows
+    inside one report are left as they are, and a row without an item code is never merged."""
+    if len(per_source) < 2:
+        return rows, names
+    order = {s["name"]: i for i, s in enumerate(per_source)}
+    best: dict[tuple[str, str], tuple[tuple[int, int], str]] = {}
+    for r, n in zip(rows, names):
+        fg = (r.fg_item_code or "").strip().upper()
+        if not fg:
+            continue
+        key = ((r.so_no or "").strip().upper(), fg)
+        rank = _rank(n, order.get(n, 999))
+        if key not in best or rank < best[key][0]:
+            best[key] = (rank, n)
+    kept, kept_names = [], []
+    dup = {s["name"]: 0 for s in per_source}
+    for r, n in zip(rows, names):
+        fg = (r.fg_item_code or "").strip().upper()
+        if fg and best[((r.so_no or "").strip().upper(), fg)][1] != n:
+            dup[n] = dup.get(n, 0) + 1
+            continue
+        kept.append(r)
+        kept_names.append(n)
+    for s in per_source:
+        s["older_copy"] = dup.get(s["name"], 0)
+        s["kept"] -= s["older_copy"]
+        if s["older_copy"]:  # SO numbers of what is really kept
+            s["so"] = len({r.so_no for r, n in zip(kept, kept_names) if n == s["name"]})
+    return kept, kept_names
+
+
 def _sample(row, s) -> dict:
     """One row as the Test result shows it: the bot's columns that are matched, then the owner's own
     under their labels."""
@@ -109,13 +147,17 @@ async def test_fetch(settings=None) -> Preview:
         fr = await src.fetch()
         flt = _filter(fr.raw_rows, s)
         mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
+        per_source, names = by_source(fr, flt, mr, src.describe())
+        mr.rows, _ = drop_older_copies(mr.rows, names, per_source)
         sample = [_sample(r, s) for r in mr.rows[:5]]
         warnings = ([flt.note()] if flt.on and not flt.error else []) + mr.warnings
+        older = sum(x.get("older_copy", 0) for x in per_source)
+        if older:
+            warnings.append(f"{older} row(s) were an older copy of an order line also in another report - the open/current one is kept")
         p = Preview(ok=not mr.missing and not flt.error, source=fr.description, headers=mr.headers, resolved=mr.resolved,
                     warnings=warnings, missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows),
                     skipped=mr.skipped, skipped_rows=mr.skipped_rows, sample=sample, row_filter=flt.to_dict(),
-                    column_choices=row_filter.choices(fr.raw_rows), sources=by_source(fr, flt, mr, src.describe())[0],
-                    at=utcnow().isoformat())
+                    column_choices=row_filter.choices(fr.raw_rows), sources=per_source, at=utcnow().isoformat())
         if mr.missing:
             p.error = _missing_text(mr.missing, s)
         elif flt.error:
@@ -147,7 +189,14 @@ async def run() -> SyncRun:
             # which rows, not just how many: the same detail the customer import already keeps
             run_row.rejected_rows = json.dumps(mr.skipped_rows, ensure_ascii=False)
             per_source, row_source = by_source(fr, flt, mr, src.describe())
+            mr.rows, row_source = drop_older_copies(mr.rows, row_source, per_source)
+            run_row.accepted = len(mr.rows)
             run_row.sources = json.dumps(per_source, ensure_ascii=False)
+            older = sum(x.get("older_copy", 0) for x in per_source)
+            if older:
+                run_row.warnings = json.dumps(json.loads(run_row.warnings or "[]") + [
+                    f"{older} row(s) were an older copy of an order line also in another report - "
+                    "the open/current one was kept"], ensure_ascii=False)
             if mr.missing:
                 raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
             if not mr.rows:

@@ -429,7 +429,7 @@ export interface SyncRun {
   sources?: SourceCount[];
 }
 /** One source URL in an order refresh: rows fetched, left out by the row filter, skipped, kept. */
-export interface SourceCount { name: string; url: string; fetched: number; left_out: number; skipped: number; kept: number; so: number }
+export interface SourceCount { name: string; url: string; fetched: number; left_out: number; skipped: number; older_copy?: number; kept: number; so: number }
 export interface Preview {
   ok: boolean; source: string; headers: string[]; resolved: Record<string, string>; warnings: string[]; missing: string[];
   total_raw: number; mapped: number; sample: Record<string, string | null>[]; error: string | null; at: string;

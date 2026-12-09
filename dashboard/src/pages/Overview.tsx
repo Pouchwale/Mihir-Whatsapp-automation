@@ -444,8 +444,8 @@ function OrdersBySource({ data, onClose }: { data: OverviewData; onClose: () => 
   // the cache in the same order as the URLs; test orders and anything older last
   const at = (n: string) => { const i = srcs.findIndex((s) => s.name === n); return i < 0 ? 999 : i; };
   const now = [...(data.orders_by_source ?? [])].sort((a, b) => Number(a.test) - Number(b.test) || at(a.name) - at(b.name));
-  const sum = (k: "fetched" | "left_out" | "skipped" | "kept") => srcs.reduce((n, s) => n + s[k], 0);
-  const notes = (run?.warnings ?? []).filter((w) => /rows kept|skipped/.test(w));
+  const sum = (k: "fetched" | "left_out" | "skipped" | "older_copy" | "kept") => srcs.reduce((n, s) => n + (s[k] ?? 0), 0);
+  const notes = (run?.warnings ?? []).filter((w) => /rows kept|skipped|older copy/.test(w));
   const cell = "px-2 py-1.5 text-right tabular-nums";
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
@@ -487,18 +487,19 @@ function OrdersBySource({ data, onClose }: { data: OverviewData; onClose: () => 
                 <table className="w-full text-sm">
                   <thead><tr className="text-left text-slate-500 border-b">
                     <th className="px-2 py-1.5">Source</th><th className={cell}>Fetched</th><th className={cell} title="Left out by the row filter on Data sources">Filtered out</th>
-                    <th className={cell} title="Rows with no SO number or no customer">Skipped</th><th className={cell}>Kept</th></tr></thead>
+                    <th className={cell} title="Rows with no SO number or no customer">Skipped</th>
+                    <th className={cell} title="The same SO + item is also in another report; the open/current copy is kept">Older copy</th><th className={cell}>Kept</th></tr></thead>
                   <tbody>
                     {srcs.map((s) => (
                       <tr key={s.name + s.url} className="border-b border-slate-100">
                         <td className="px-2 py-1.5"><div className="font-semibold">{sourceLabel(s.name)}</div>
                           {s.url && <div className="text-xs text-slate-500 font-mono break-all">{s.url}</div>}</td>
                         <td className={cell}>{s.fetched}</td><td className={cell}>{s.left_out || "-"}</td><td className={cell}>{s.skipped || "-"}</td>
-                        <td className={`${cell} font-bold`}>{s.kept}</td>
+                        <td className={cell}>{s.older_copy || "-"}</td><td className={`${cell} font-bold`}>{s.kept}</td>
                       </tr>
                     ))}
                     <tr className="font-bold"><td className="px-2 py-1.5">Total</td><td className={cell}>{sum("fetched")}</td><td className={cell}>{sum("left_out")}</td>
-                      <td className={cell}>{sum("skipped")}</td><td className={cell}>{sum("kept")}</td></tr>
+                      <td className={cell}>{sum("skipped")}</td><td className={cell}>{sum("older_copy")}</td><td className={cell}>{sum("kept")}</td></tr>
                   </tbody>
                 </table>
               ) : (
@@ -509,7 +510,7 @@ function OrdersBySource({ data, onClose }: { data: OverviewData; onClose: () => 
             </>
           )}
         </div>
-        <div className="text-xs text-slate-500">Fetched = rows the URL sent · Filtered out = left out by the row filter (Data sources - Order data) · Skipped = no SO number or no customer, so no customer could ask about it · Kept = in the cache.</div>
+        <div className="text-xs text-slate-500">Fetched = rows the URL sent · Filtered out = left out by the row filter (Data sources - Order data) · Skipped = no SO number or no customer, so no customer could ask about it · Older copy = the same SO + item is also in an open report, so that newer row is used · Kept = in the cache.</div>
       </div>
     </div>
   );
