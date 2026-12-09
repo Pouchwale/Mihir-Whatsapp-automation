@@ -264,7 +264,7 @@ async def send(db, phone: str, tpl: dict, raw_params: dict[str, str], *, broadca
     if order is not None:  # the customer reads the owner's wording, never the raw PPC value with timestamps
         from . import status_names
 
-        values["real_status"] = status_names.display(order.real_status, str(tpl.get("language") or "en")[:2].lower())
+        values["real_status"] = status_names.with_time(order.real_status, str(tpl.get("language") or "en")[:2].lower())
     params = {k: fill(str(v), values).strip() for k, v in (raw_params or {}).items()}
     gaps = missing(tpl, params)
     if gaps:

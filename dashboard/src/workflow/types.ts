@@ -53,6 +53,9 @@ export interface WfInput {
   show?: "auto" | "list" | "buttons";
   title_field?: string;
   description_field?: string;
+  /** data_list: the owner's own row title / smaller line, e.g. "SO {so_no} · {fg_item_code}" (overrides the field) */
+  title_line?: string;
+  description_line?: string;
   section_field?: string;
   button_text?: I18n;
   section_title?: I18n;

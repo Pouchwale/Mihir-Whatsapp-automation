@@ -38,6 +38,7 @@ from ...models import MessageLog, NewCustomer, Session, Workflow, WorkflowRun, W
 from .. import alerts, bot_mode, handover, menus, replies
 from .. import team
 from .. import repeat
+from .. import status_names
 from ..intent import Parsed, regex_parse
 from ..templates import button_phrases, norm_trigger, trigger_matches
 from ..ai import live as ai_live
@@ -998,7 +999,7 @@ def _system(customer, payload: dict | None, phone: str, session: Session | None 
     {sys.signed_up} is "yes" for a new number that already left its details (the New customers list)."""
     name = customer.customer_name if customer else str((payload or {}).get("senderName") or "").strip()
     out = {"customer_name": name, "phone": phone, "verified": "yes" if customer else "no",
-           "support": get_settings().support_contact or "", **schema.clock_vars()}
+           "support": get_settings().support_contact or "", **schema.clock_vars(), "date": status_names.now_date()}
     if session is not None:  # a message just came in; a Wait step resuming keeps what the run knew
         out["language_chosen"] = "yes" if session.lang_chosen and session.language in LANGS else "no"
         out["signed_up"] = "yes" if signed_up else "no"

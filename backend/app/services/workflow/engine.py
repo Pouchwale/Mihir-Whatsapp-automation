@@ -860,8 +860,12 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
     # button, so matching against the uncut title would quietly ignore it.
     cap = menus.BUTTON_TEXT_MAX if _data_kind(spec, len(rows)) == "buttons" else menus.ROW_TITLE_MAX
     out: list[dict] = []
+    title_line = str(spec.get("title_line") or "").strip()
+    desc_line = str(spec.get("description_line") or "").strip()
     for row in rows:
-        title = menus._cut(str(row.get(str(spec.get("title_field") or "")) or ""), cap)
+        # The owner's own line ("SO {so_no} · {fg_item_code}") when written, else the one field chosen.
+        raw = _fill_row(title_line, row) if title_line else str(row.get(str(spec.get("title_field") or "")) or "")
+        title = menus._cut(" ".join(raw.split()), cap)
         if title:
             # The title is what the phone sends back when they tap, so it is also the value. A
             # customer who types instead gets the same row: an order is known by its numbers, and
@@ -871,7 +875,8 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
             if row.get("so_no"):
                 synonyms.append(f"SO {row['so_no']}")
             out.append({"value": title, "label": title, "row": row, "synonyms": synonyms,
-                        "description": str(row.get(str(spec.get("description_field") or "")) or ""),
+                        "description": (" ".join(_fill_row(desc_line, row).split()) if desc_line
+                                        else str(row.get(str(spec.get("description_field") or "")) or "")),
                         "section": str(row.get(str(spec.get("section_field") or "")) or "")})
     return out
 
@@ -1077,6 +1082,9 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     # Check the thing they actually picked: an item row by its item code, an order row by its SO.
     by_field = {"so_no": "so", "po_no": "po", "fg_item_code": "fg"}
     title_field = str(spec.get("title_field") or "")
+    own = str(spec.get("title_line") or "")
+    if own.strip():  # an own line names the row by the most exact code in it
+        title_field = next((f for f in ("fg_item_code", "so_no", "po_no") if f"{{{f}}}" in own and row.get(f)), "so_no")
     source = by_field.get(title_field, "so")
     key = str(row.get(title_field if title_field in by_field else "so_no") or "")
     if str(got.get("source") or "") == "orders" and lookup is not None and key:

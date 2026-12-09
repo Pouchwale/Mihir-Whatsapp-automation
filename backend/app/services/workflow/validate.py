@@ -497,14 +497,17 @@ def _check_variables(doc: dict, by_id: dict, issues: list[Issue]) -> None:
 
 # Keys the customer never sees: an internal title, and the raw settings kept from a WATI import
 # (whose own {{placeholders}} would otherwise read as ours and raise false warnings).
-_NOT_SENT = ("title", "wati_raw", "id", "type", "unsupported", "list_line")
+_NOT_SENT = ("title", "wati_raw", "id", "type", "unsupported", "list_line", "title_line", "description_line")
 
 
 def _placeholders_in(node: dict) -> set[str]:
     import re as _re
 
     found: set[str] = set()
-    for value in _strings_of({k: v for k, v in node.items() if k not in _NOT_SENT}):
+    kept = {k: v for k, v in node.items() if k not in _NOT_SENT}
+    if isinstance(kept.get("input"), dict):  # a data list's own row lines name row fields, checked on their own
+        kept["input"] = {k: v for k, v in kept["input"].items() if k not in _NOT_SENT}
+    for value in _strings_of(kept):
         for m in _re.finditer(r"\{([a-zA-Z][a-zA-Z0-9_.]{0,40})\}", value):
             found.add(m.group(1))
     return found
@@ -706,7 +709,19 @@ def _check_data_list(nid: str, node: dict, spec: dict, issues: list[Issue], by_i
         return
     fields = data_fields(str(data_node.get("source") or "orders"))
     title = str(spec.get("title_field") or "")
-    if not title:
+    for key, where in (("title_line", "row title"), ("description_line", "row description")):
+        line = str(spec.get(key) or "")
+        if len(line) > 200:
+            issues.append(Issue("fail", f"The {where} of {name} is too long - keep it under 200 characters.", nid, f"input.{key}"))
+        for used in _placeholders_in({"line": line}):
+            problem = _field_problem(nid, name, used, fields, where)
+            if problem:
+                issues.append(problem)
+    own = str(spec.get("title_line") or "").strip()
+    if own and not any(f"{{{k}}}" in own for k in DATA_KEY_FIELDS):
+        issues.append(Issue("warn", f"The row title of {name} has no SO, PO, item or customer code in it, so two rows "
+                                    "can read the same and the customer cannot tell them apart.", nid, "input.title_line"))
+    if not title and not own:
         issues.append(Issue("fail", f"{name} does not say what each row should read. Choose the field the customer "
                                     "sees, e.g. the SO number.", nid, "input.title_field"))
     for key, where in (("title_field", "row title"), ("description_field", "row description"),
@@ -719,7 +734,7 @@ def _check_data_list(nid: str, node: dict, spec: dict, issues: list[Issue], by_i
     if str(spec.get("show") or "auto") not in DATA_SHOW:
         issues.append(Issue("fail", f"{name} must show its rows as buttons, as a list, or automatically.",
                             nid, "input.show"))
-    if title in fields and title not in DATA_KEY_FIELDS:
+    if not own and title in fields and title not in DATA_KEY_FIELDS:
         issues.append(Issue("warn", f'{name} shows "{title}" on every row. Two orders reading the same cannot be '
                                     "told apart, so one of them is left out - a number like the SO is safer.", nid))
     if not str(node.get("store") or ""):

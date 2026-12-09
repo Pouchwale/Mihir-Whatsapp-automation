@@ -19,16 +19,18 @@ router = APIRouter(prefix="/admin/api/status-names", dependencies=[Depends(requi
 
 class NamesIn(BaseModel):
     names: dict[str, dict[str, str]] = {}
+    # {"time": "datetime|date|off|custom", "repeats": "newest|all", "format": {"en": "{status} ...", "hi": ..., "gu": ...}}
+    options: dict | None = None
 
 
 @router.get("")
 async def overview(db: AsyncSession = Depends(get_db)):
-    return {"names": status_names.names(), "seen": await status_names.seen(db)}
+    return {"names": status_names.names(), "options": status_names.options(), "seen": await status_names.seen(db)}
 
 
 @router.put("")
 async def save(body: NamesIn, user: User | None = Depends(require_admin)):
-    saved = await status_names.save(body.names)
+    saved = await status_names.save(body.names, body.options)
     await activity.record("bot", "status_names_saved", target=str(len(saved)),
                           detail={"by": user.name if user else "admin", "keys": sorted(saved)[:100]})
-    return {"ok": True, "names": saved}
+    return {"ok": True, "names": saved, "options": status_names.options()}

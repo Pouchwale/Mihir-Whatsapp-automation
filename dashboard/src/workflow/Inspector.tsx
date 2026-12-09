@@ -7,6 +7,7 @@ import {
   TemplatePanel, fieldsOf, useDataFields,
 } from "./panels";
 import { NodeIcon, styleOf } from "./icons";
+import { LineChoices, OrderReplyChoices, orderAnswers } from "./LineChoices";
 import { NodeContext, useNodeId, useTranslate } from "./translate";
 import { MediaPreview, WaText } from "./whatsapp";
 import {
@@ -181,6 +182,9 @@ export default function Inspector({ doc, node, lang, issues, readOnly, onChange,
           />
         )}
 
+        {(node.type === "message" || node.type === "end") && !node.unsupported && orderAnswers(doc).length > 0 && (
+          <OrderReplyChoices node={node} doc={doc} lang={editLang} set={set} />
+        )}
         {node.type === "message" && !node.unsupported && <MediaPanel node={node} set={set} lang={editLang} sideBySide={side} />}
         {node.type === "question" && <QuestionPanel node={node} doc={doc} lang={editLang} set={set} sideBySide={side} />}
         {node.type === "product_list" && <ProductListPanel node={node} set={set} lang={editLang} sideBySide={side} />}
@@ -822,10 +826,24 @@ function DataListPanel({ node, doc, input, setInput, lang, sideBySide }: {
           <option value="buttons">Always buttons (only the first 3)</option>
         </select>
       </label>
-      {pick("Each row reads", "title_field", "Choose a field…")}
-      {pick("Smaller line under it (optional)", "description_field", "Nothing")}
+      <LineChoices label="Each row reads" fields={fields} key={`t-${node.id}`}
+        value={input.title_line || (input.title_field ? `{${input.title_field}}` : "")}
+        presets={[{ label: "SO number", line: "{so_no}" }, { label: "Item code", line: "{fg_item_code}" },
+          { label: "SO and item", line: "SO {so_no} · {fg_item_code}" }, { label: "PO number", line: "{po_no}" }]}
+        onChange={(line) => {
+          const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
+          setInput(one ? { title_field: one[1], title_line: "" } : { title_line: line, title_field: input.title_field || "so_no" });
+        }} max={200} />
+      <LineChoices label="Smaller line under it (optional)" fields={fields} key={`d-${node.id}`}
+        value={input.description_line || (input.description_field ? `{${input.description_field}}` : "")}
+        presets={[{ label: "Nothing", line: "" }, { label: "Status", line: "{real_status}" },
+          { label: "Item name", line: "{fg_description}" }, { label: "Item name and status", line: "{fg_description} - {real_status}" }]}
+        onChange={(line) => {
+          const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
+          setInput(one || !line.trim() ? { description_field: one ? one[1] : "", description_line: "" } : { description_line: line, description_field: "" });
+        }} max={200} />
       {pick("Group rows under (optional)", "section_field", "No grouping")}
-      {(input.show ?? "auto") !== "list" && (input.description_field ?? "") && (
+      {(input.show ?? "auto") !== "list" && (input.description_field || input.description_line) && (
         <div className="text-[11px] text-amber-800">
           Buttons show the title only, so the smaller line is not shown when there are three or fewer rows.
         </div>

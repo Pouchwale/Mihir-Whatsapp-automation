@@ -14,6 +14,7 @@ from sqlalchemy import select
 from ..config import DEFAULT_COLUMN_MAP, get_settings
 from ..db import get_session_factory
 from ..models import OrderCache
+from ..services import status_names
 from ..services import translate as mt
 from ..services.ai import builder as ai_builder
 from ..services.ai import live as ai_live
@@ -432,7 +433,8 @@ async def simulate(key: str, body: SimulateIn):
         customer = await find_customer(db, phone) if phone else None
         # The chosen customer, or a stand-in, so {sys.customer_name} reads naturally in a test.
         contact = {"customer_name": customer.customer_name if customer else (body.contact_name.strip() or "Test customer"),
-                   "phone": phone or "919999999999", "verified": "yes" if customer else "no", **schema.clock_vars()}
+                   "phone": phone or "919999999999", "verified": "yes" if customer else "no", **schema.clock_vars(),
+                   "date": status_names.now_date()}
 
         async def check(rule: dict, value: str) -> dict | None:
             return await data_lookup.find(db, phone, str(rule.get("source") or ""), value)

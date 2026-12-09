@@ -323,7 +323,8 @@ def _deliver(session, rows, multi: bool, ctx, lang) -> Outcome:
 
 
 def _status_text(rows, lang) -> str:
-    shown = list(dict.fromkeys(t for t in (status_names.display(r.real_status, lang) for r in rows) if t))
+    rows = status_names.newest_per_item(rows)  # an item listed twice is told once, as it stands now
+    shown = list(dict.fromkeys(t for t in (status_names.with_time(r.real_status, lang) for r in rows) if t))
     return shown[0] if len(shown) == 1 else "\n".join(f"• {t}" for t in shown)
 
 

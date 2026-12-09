@@ -34,7 +34,7 @@ from sqlalchemy import func, select
 
 from ..db import session_scope
 from ..models import AppSetting, Customer, OrderCache, OrderUpdate, TemplateBroadcast, utcnow
-from . import activity, alerts, bot_mode, wa_send
+from . import activity, alerts, bot_mode, status_names, wa_send
 
 log = structlog.get_logger(__name__)
 
@@ -212,7 +212,9 @@ def compare(before: dict[Key, dict | None], after: dict[Key, dict | None]) -> li
         if was is None:
             continue
         diffs = [{"field": f, "label": labels[f], "old": _norm(was.get(f)), "new": _norm(now.get(f))}
-                 for f in watch if _norm(was.get(f)).casefold() != _norm(now.get(f)).casefold()]
+                 for f in watch if _norm(was.get(f)).casefold() != _norm(now.get(f)).casefold()
+                 # moving between two stages customers are not shown tells them nothing new
+                 and not (f == "real_status" and status_names.is_hidden(was.get(f)) and status_names.is_hidden(now.get(f)))]
         if diffs:
             out.append(Change(**base, changes=diffs))
     return out

@@ -11,11 +11,20 @@ workflow offers and answers ONLY the orders both data sets agree on (`listed_onl
 """
 from __future__ import annotations
 
+from .. import status_names
 from ..intent import regex_parse
 from ..menus import so_sort_key
 from ..verify import customer_orders, filter_fg, find_customer, lookup_orders
 from ...columns import read_extra
 from .schema import DATA_FIELDS, DATA_OPS, DATA_SOURCES, LOOKUP_SOURCES, data_fields
+
+
+async def _lang(db, phone: str) -> str:
+    """The language this customer chose, for the status wording."""
+    from ...models import Session
+
+    s = await db.get(Session, phone)
+    return (s.language if s is not None else "") or "en"
 
 
 async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None:
@@ -38,12 +47,12 @@ async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None
                                     **({"so_no": code} if source == "so" else {"po_no": code}))
         if found.kind != "ok" or not found.rows:
             return None
-        return _describe(found.rows, found.so_no if source == "so" else (found.rows[0].po_no or code))
+        return _describe(found.rows, found.so_no if source == "so" else (found.rows[0].po_no or code), await _lang(db, phone))
 
     if source == "fg":
         code = parsed.fg_code or bare or said
         rows = filter_fg(await customer_orders(db, customer, listed_only=True), code)
-        return _describe(rows, rows[0].fg_item_code or code) if rows else None
+        return _describe(rows, rows[0].fg_item_code or code, await _lang(db, phone)) if rows else None
 
     # customer_code: the code on file for THIS number, so it proves who is writing
     mine = _norm(customer.customer_code)
@@ -52,12 +61,16 @@ async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None
     return None
 
 
-def _describe(rows, value) -> dict[str, str]:
+def _describe(rows, value, lang: str = "en") -> dict[str, str]:
+    """What a checked answer refers to. {status} is what the customer reads: the worded status with
+    since when, once per item (the newest row of an item that appears more than once)."""
+    rows = status_names.newest_per_item(rows)
     items = list(dict.fromkeys(r.fg_item_code for r in rows if r.fg_item_code))
     if len(rows) == 1:
-        status = rows[0].real_status or ""
+        status = status_names.with_time(rows[0].real_status, lang)
     else:
-        status = "; ".join(f"{r.fg_item_code or r.so_no}: {r.real_status or '-'}" for r in rows[:10])
+        status = "\n".join(f"• {r.fg_item_code or r.so_no}: {status_names.with_time(r.real_status, lang) or '-'}"
+                           for r in rows[:10])
     return {"value": str(value), "status": status, "so": rows[0].so_no or "", "po": rows[0].po_no or "",
             "items": ", ".join(items), "count": str(len(rows))}
 
@@ -82,8 +95,11 @@ async def find_rows(db, phone: str, spec: dict) -> list[dict[str, str]] | None:
         rows = [{"customer_code": customer.customer_code or "", "customer_name": customer.customer_name or "",
                  **read_extra(customer.extra, data_fields("customer")[len(DATA_FIELDS["customer"]):])}]
     else:
-        rows = _group(await _matching(db, customer, spec), str(spec.get("group") or "so"))
-    kept = [r for r in rows if _passes(r, spec.get("filter") or [])]
+        rows = _group(await _matching(db, customer, spec), str(spec.get("group") or "so"), await _lang(db, phone))
+    kept = [r for r in rows if _passes(r, spec.get("filter") or [])]  # filters compare the raw status
+    for r in kept:
+        if "_status_text" in r:
+            r["real_status"] = r.pop("_status_text")  # what the customer reads
     return _sorted(kept, str(spec.get("sort") or "newest"))
 
 
@@ -119,10 +135,13 @@ def _project(row) -> dict[str, str]:
     return {**out, **read_extra(getattr(row, "extra", None), added)} if added else out
 
 
-def _group(rows: list, how: str) -> list[dict[str, str]]:
-    """One row per order (the default, as the order-status bot lists them), or one per order line."""
+def _group(rows: list, how: str, lang: str = "en") -> list[dict[str, str]]:
+    """One row per order (the default, as the order-status bot lists them), or one per order line.
+    An item that appears more than once counts once, by its newest row. real_status stays raw for the
+    step's filters; _status_text is the worded one put in its place afterwards (find_rows)."""
+    rows = status_names.newest_per_item(rows)
     if how == "line":
-        return [_project(r) for r in rows]
+        return [{**_project(r), "_status_text": status_names.with_time(r.real_status, lang)} for r in rows]
     by_so: dict[str, list] = {}
     for r in rows:
         by_so.setdefault(r.so_no, []).append(r)
@@ -131,8 +150,10 @@ def _group(rows: list, how: str) -> list[dict[str, str]]:
         row = _project(lines[0])
         items = list(dict.fromkeys(x.fg_item_code for x in lines if x.fg_item_code))
         statuses = list(dict.fromkeys(x.real_status for x in lines if x.real_status))
+        worded = list(dict.fromkeys(t for t in (status_names.with_time(x.real_status, lang) for x in lines) if t))
         row["fg_item_code"] = ", ".join(items)
         row["real_status"] = statuses[0] if len(statuses) == 1 else "; ".join(statuses[:3])
+        row["_status_text"] = worded[0] if len(worded) == 1 else "; ".join(worded[:3])
         out.append(row)
     return out
 

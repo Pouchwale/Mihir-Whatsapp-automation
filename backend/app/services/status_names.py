@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import datetime, timedelta
 
 import structlog
 from sqlalchemy import func, select
@@ -27,6 +28,26 @@ KEY = "status_names"
 LANGS = ("en", "hi", "gu")
 MAX_TEXT = 300
 _names: dict[str, dict[str, str]] = {}
+# How the status is put together, chosen on the Status wording page:
+#   time    - "datetime" (6 Dec 2026, 4:56 PM), "date" (6 Dec 2026), "off" (no date) or "custom": the
+#             owner's own line per language, with the blanks {status}, {date} and {time}
+#   repeats - "newest": an item listed more than once is told once, by its newest dated row; "all": every row
+#   date    - how every date reads, in statuses and {sys.date}: "text" (6 Dec 2026), "slash" (06/12/2026),
+#             "dash" (06-12-2026) or "custom": the owner's own, with {d} {dd} {mm} {mon} {month} {yyyy} {yy}
+OPTIONS = {"time": ("datetime", "date", "off", "custom"), "repeats": ("newest", "all"),
+           "date": ("text", "slash", "dash", "custom")}
+DEFAULT_OPTIONS = {"time": "datetime", "repeats": "newest", "date": "text"}
+DEFAULT_DATE_FORMAT = "{d} {mon} {yyyy}"
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+                "October", "November", "December")
+DEFAULT_FORMAT = {"en": "{status} (since {date}, {time})"}
+MAX_FORMAT = 200
+#   hidden      - stages customers are not told about (e.g. "DONE|Doctoring"); they read hidden_text instead
+#   hidden_text - that general wording per language, "In production" unless changed
+DEFAULT_HIDDEN_TEXT = {"en": "In production", "hi": "उत्पादन में", "gu": "ઉત્પાદનમાં"}
+MAX_HIDDEN = 500
+_options: dict = {**DEFAULT_OPTIONS, "format": dict(DEFAULT_FORMAT), "date_format": DEFAULT_DATE_FORMAT,
+                  "hidden": [], "hidden_text": dict(DEFAULT_HIDDEN_TEXT)}
 
 # a date or date-time part: 2026-11-24T05:02:34.498Z, 2026-11-24 05:02, 24/11/2026 ...
 _STAMP = re.compile(r"^\s*(\d{4}-\d{1,2}-\d{1,2}([T ][\d:.]+)?Z?|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}([T ][\d:.]+)?|\d{10,13})\s*$")
@@ -50,20 +71,154 @@ def _worded(key: str, lang: str) -> str:
     return (got.get(lang) or got.get("en") or "").strip()
 
 
+def is_hidden(raw: str | None) -> bool:
+    """A stage the owner chose not to show customers (Status wording page)."""
+    key = status_key(raw)
+    return bool(key) and key in (_options.get("hidden") or ())
+
+
+def hidden_text(lang: str = "en") -> str:
+    got = _options.get("hidden_text") or {}
+    return (got.get(lang) or got.get("en") or DEFAULT_HIDDEN_TEXT.get(lang) or DEFAULT_HIDDEN_TEXT["en"]).strip()
+
+
 def display(raw: str | None, lang: str = "en") -> str:
     """The text a customer sees for this raw status, in their language."""
     lang = lang if lang in LANGS else "en"
     key = status_key(raw)
     if not key:
         return ""
+    if is_hidden(raw):
+        return hidden_text(lang)
     text = _worded(key, lang)
     if not text and "|" in key:
         text = _worded(key.split("|", 1)[0], lang)
     return text or tidy(key)
 
 
+_ISO = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?\s*(Z)?\s*$")
+_IST = timedelta(hours=5, minutes=30)
+_SINCE = {"en": "since {t}", "hi": "{t} से", "gu": "{t} થી"}
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def stamp(raw: str | None) -> datetime | None:
+    """The latest date-time inside a raw status ("WAIT|2026-12-06T11:26:59.138Z"), in India time.
+    PPC writes UTC with a Z; a stamp without a time is a plain date."""
+    best = None
+    for part in str(raw or "").split("|"):
+        m = _ISO.match(part)
+        if not m:
+            continue
+        y, mo, d, hh, mm, ss, z = m.groups()
+        try:
+            t = datetime(int(y), int(mo), int(d), int(hh or 0), int(mm or 0), int(ss or 0))
+        except ValueError:
+            continue
+        if z:
+            t += _IST
+        best = t if best is None or t > best else best
+    return best
+
+
+def when_text(t: datetime, with_clock: bool = True) -> str:
+    """6 Dec 2026, 4:56 PM - the way a customer reads a date, in India time."""
+    hour = t.hour % 12 or 12
+    has_clock = with_clock and (t.hour, t.minute, t.second) != (0, 0, 0)
+    clock = f", {hour}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}" if has_clock else ""
+    return f"{date_text(t)}{clock}"
+
+
+def date_text(t: datetime) -> str:
+    """A date in the style chosen on the Status wording page (6 Dec 2026 unless changed)."""
+    how = _options.get("date", "text")
+    fmt = {"slash": "{dd}/{mm}/{yyyy}", "dash": "{dd}-{mm}-{yyyy}"}.get(how) or (
+        (_options.get("date_format") or DEFAULT_DATE_FORMAT) if how == "custom" else DEFAULT_DATE_FORMAT)
+    parts = {"{dd}": f"{t.day:02d}", "{d}": str(t.day), "{mm}": f"{t.month:02d}", "{month}": _MONTH_NAMES[t.month - 1],
+             "{mon}": _MONTHS[t.month - 1], "{yyyy}": str(t.year), "{yy}": f"{t.year % 100:02d}"}
+    for blank, value in parts.items():
+        fmt = fmt.replace(blank, value)
+    return fmt
+
+
+def with_time(raw: str | None, lang: str = "en") -> str:
+    """The worded status and, when PPC gave a time, since when: "Waiting (since 6 Dec 2026, 4:56 PM)"."""
+    text = display(raw, lang)
+    how = _options.get("time", "datetime")
+    # a hidden stage's date would tell when that stage began, so it goes too
+    t = stamp(raw) if how != "off" and not is_hidden(raw) else None
+    if not text or t is None:
+        return text
+    if how == "custom":
+        return fill(own_format(lang), text, t)
+    return f"{text} ({_SINCE.get(lang, _SINCE['en']).format(t=when_text(t, how == 'datetime'))})"
+
+
+def own_format(lang: str) -> str:
+    """The owner's own line for this language; another language's is used when this one is empty."""
+    fmt = _options.get("format") or {}
+    return (fmt.get(lang) or fmt.get("en") or DEFAULT_FORMAT["en"]).strip()
+
+
+def fill(fmt: str, status: str, t: datetime) -> str:
+    """The owner's line with its blanks filled in. A line without {status} still names the status."""
+    hour = t.hour % 12 or 12
+    out = (fmt.replace("{date}", when_text(t, False))
+              .replace("{time}", f"{hour}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}")
+              .replace("{status}", status))
+    return out if "{status}" in fmt else f"{status} {out}".strip()
+
+
+def now_date() -> str:
+    """Today in India, in the chosen date style - {sys.date} in workflows."""
+    return date_text(datetime.utcnow() + _IST)
+
+
+def newest_per_item(rows: list) -> list:
+    """One row per item code (or per SO when there is no item code) when PPC's own times say which is
+    current: the same line can appear again for a later job, and the customer should hear where it
+    stands now, once. Rows without a time cannot be ranked, so they are all kept. With the "all" option
+    every row is kept."""
+    if _options.get("repeats") == "all":
+        return list(rows)
+    out: list = []
+    seen: dict[tuple[str, str], int] = {}  # key -> index in out of the dated row kept for it
+    for r in rows:
+        key = ((getattr(r, "so_no", "") or "").strip().upper(), (getattr(r, "fg_item_code", "") or "").strip().upper())
+        mine = stamp(getattr(r, "real_status", None))
+        if mine is None:
+            out.append(r)
+            continue
+        if key not in seen:
+            seen[key] = len(out)
+            out.append(r)
+        elif mine > stamp(getattr(out[seen[key]], "real_status", None)):
+            out[seen[key]] = r
+    return out
+
+
 def names() -> dict[str, dict[str, str]]:
     return {k: dict(v) for k, v in _names.items()}
+
+
+def options() -> dict:
+    return {**_options, "format": dict(_options.get("format") or {}), "hidden": list(_options.get("hidden") or []),
+            "hidden_text": dict(_options.get("hidden_text") or {})}
+
+
+def _clean_options(given) -> dict:
+    given = given if isinstance(given, dict) else {}
+    out: dict = {k: (str(given.get(k)) if str(given.get(k)) in allowed else DEFAULT_OPTIONS[k]) for k, allowed in OPTIONS.items()}
+    fmt = given.get("format") if isinstance(given.get("format"), dict) else {}
+    fmt = {lg: " ".join(str(fmt.get(lg) or "").split())[:MAX_FORMAT] for lg in LANGS}
+    out["format"] = {lg: v for lg, v in fmt.items() if v} or dict(DEFAULT_FORMAT)
+    out["date_format"] = " ".join(str(given.get("date_format") or "").split())[:40] or DEFAULT_DATE_FORMAT
+    hidden = given.get("hidden") if isinstance(given.get("hidden"), list) else []
+    out["hidden"] = sorted({k for k in (status_key(str(h))[:200] for h in hidden[:MAX_HIDDEN]) if k})
+    words = given.get("hidden_text") if isinstance(given.get("hidden_text"), dict) else {}
+    words = {lg: " ".join(str(words.get(lg) or "").split())[:MAX_TEXT] for lg in LANGS}
+    out["hidden_text"] = {lg: v for lg, v in words.items() if v} or dict(DEFAULT_HIDDEN_TEXT)
+    return out
 
 
 async def load() -> None:
@@ -75,6 +230,9 @@ async def load() -> None:
             if isinstance(saved, dict) and isinstance(saved.get("names"), dict):
                 _names.clear()
                 _names.update(_clean(saved["names"]))
+            if isinstance(saved, dict):
+                _options.clear()
+                _options.update(_clean_options(saved.get("options")))
     except Exception as e:  # noqa: BLE001 - a broken row must not stop the server; tidy keys still show
         log.warning("status_names_load_failed", error=str(e))
 
@@ -92,17 +250,21 @@ def _clean(given: dict) -> dict[str, dict[str, str]]:
     return out
 
 
-async def save(given: dict) -> dict[str, dict[str, str]]:
+async def save(given: dict, opts: dict | None = None) -> dict[str, dict[str, str]]:
+    """Save the wording, and the options when given (left out = keep the current ones)."""
     new = _clean(given)
+    chosen = _clean_options(opts) if opts is not None else dict(_options)
     async with session_scope() as db:
         row = await db.get(AppSetting, KEY)
-        value = json.dumps({"names": new}, ensure_ascii=False)
+        value = json.dumps({"names": new, "options": chosen}, ensure_ascii=False)
         if row is None:
             db.add(AppSetting(key=KEY, value=value, is_secret=False))
         else:
             row.value = value
     _names.clear()
     _names.update(new)
+    _options.clear()
+    _options.update(chosen)
     return names()
 
 
@@ -117,4 +279,5 @@ async def seen(db) -> list[dict]:
             continue
         counts[key] += n
         example.setdefault(key, raw)
-    return [{"key": k, "lines": n, "example": example[k], "default": tidy(k)} for k, n in counts.most_common()]
+    return [{"key": k, "lines": n, "example": example[k], "default": tidy(k), "hidden": k in (_options.get("hidden") or ())}
+            for k, n in counts.most_common()]
