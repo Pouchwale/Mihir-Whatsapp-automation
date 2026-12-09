@@ -45,12 +45,14 @@ async def test_a_whole_conversation_hits_the_documented_endpoints(clean_sessions
     with respx.mock() as mock:
         text = mock.post(url__startswith=TEXT).mock(return_value=Response(200, json={"ok": True}))
         buttons = mock.post(BUTTONS).mock(return_value=Response(200, json={"ok": True}))
+        rows = mock.post(LIST).mock(return_value=Response(200, json={"ok": True}))
         await run_full_conversation(MEHTA, "lang_en", "tap")
 
-    # greeting is plain text; every other step carries buttons
+    # greeting is plain text; the item choice is a list (each item's description under its code);
+    # every other step carries buttons
     assert text.call_count == 1
-    assert buttons.call_count == 5
-    for call in list(text.calls) + list(buttons.calls):
+    assert buttons.call_count == 4 and rows.call_count == 1
+    for call in list(text.calls) + list(buttons.calls) + list(rows.calls):
         req = call.request
         assert req.headers["Authorization"] == "Bearer tok123"
         assert req.headers["Content-Type"] == "application/json"
@@ -173,6 +175,7 @@ async def test_a_send_failure_never_breaks_the_conversation(clean_sessions, live
     assert text.call_count == 1 and buttons.call_count == 1
     with respx.mock() as mock:
         mock.post(BUTTONS).mock(return_value=Response(200, json={"ok": True}))
+        mock.post(LIST).mock(return_value=Response(200, json={"ok": True}))
         await tap(MEHTA, "English")
         r = await send(MEHTA, "SO 45240")
     assert r.outcome == "ask_fg"
