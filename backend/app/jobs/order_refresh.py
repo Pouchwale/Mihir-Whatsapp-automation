@@ -51,7 +51,8 @@ def _missing_text(missing: list[str], s) -> str:
 
 
 def _filter(raw_rows: list[dict], s) -> row_filter.Filtered:
-    return row_filter.apply(raw_rows, s.orders_filter_column, s.orders_filter_values, s.orders_filter_mode)
+    return row_filter.apply(raw_rows, s.orders_filter_column, s.orders_filter_values, s.orders_filter_mode,
+                            keep_blank=s.orders_filter_blank == "keep")
 
 
 def _sample(row, s) -> dict:

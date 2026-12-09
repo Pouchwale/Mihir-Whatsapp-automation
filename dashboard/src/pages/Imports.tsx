@@ -220,6 +220,7 @@ function RowFilter({ f, test }: { f: ReturnType<typeof useConnForm>; test: Previ
   const column = f.str("orders_filter_column", "");
   const ticked = f.str("orders_filter_values", "").split(",").map((x) => x.trim()).filter(Boolean);
   const mode = f.str("orders_filter_mode", "any");
+  const keepBlank = f.str("orders_filter_blank", "leave_out") === "keep";
   const choices = test?.column_choices ?? {};
   const columns = Array.from(new Set([...Object.keys(choices), ...(column ? [column] : [])]));
   const found = Object.entries(choices).find(([k]) => k.trim().toLowerCase() === column.trim().toLowerCase())?.[1];
@@ -227,6 +228,7 @@ function RowFilter({ f, test }: { f: ReturnType<typeof useConnForm>; test: Previ
   const want = ticked.map((t) => t.toLowerCase());
   const keeps = (value: string) => {
     const have = new Set(partsOf(value));
+    if (have.size === 0 && keepBlank) return true;
     return mode === "all" ? want.every((w) => have.has(w)) : want.some((w) => have.has(w));
   };
   const setTicked = (list: string[]) => f.set("orders_filter_values", list.join(", "));
@@ -276,7 +278,17 @@ function RowFilter({ f, test }: { f: ReturnType<typeof useConnForm>; test: Previ
           ) : (
             <div className="text-xs text-amber-700">Press <b>Test connection</b> to load the values in {column}.{ticked.length ? ` Ticked now: ${ticked.join(", ")}.` : ""}</div>
           )}
-          {on && <div className="text-xs text-slate-500">A blank {column} is always left out while this is on.</div>}
+          {on && (
+            <label className="flex items-start gap-2 text-xs cursor-pointer">
+              <input type="checkbox" className="mt-0.5" checked={keepBlank}
+                onChange={(e) => f.set("orders_filter_blank", e.target.checked ? "keep" : "leave_out")} />
+              <span><b>Also keep rows where {column} is blank</b>, for items that have no {column} at all (e.g. labels
+                and sleeves have no Panels).{found && (() => {
+                  const b = found.values.filter((v) => !partsOf(v.value).length).reduce((n, v) => n + v.rows, 0);
+                  return <span className="text-slate-500"> {b} row{b === 1 ? "" : "s"} {b === 1 ? "is" : "are"} blank.</span>;
+                })()} {!keepBlank && <span className="text-slate-500">Unticked, they are left out.</span>}</span>
+            </label>
+          )}
           {found && on && (
             <div className="rounded-lg border border-slate-200 overflow-hidden">
               <div className="bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">{kept} of {total} rows kept, {total - kept} left out</div>

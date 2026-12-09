@@ -106,3 +106,26 @@ async def test_a_filter_that_leaves_nothing_keeps_the_last_good_orders(panelled,
     run = await order_refresh.run()
     assert not run.ok and "left no rows" in run.error
     assert await _real_orders() == before
+
+
+def test_blank_rows_can_be_kept_for_items_without_panels():
+    rows = [{"Panels": "Front+Back"}, {"Panels": "Back"}, {"Panels": ""}, {"Panels": None}, {"Item": "label"}]
+    off = row_filter.apply(rows, "Panels", "Front")
+    assert off.kept == 1 and off.left_out_by_value["(blank)"] == 3
+    on = row_filter.apply(rows, "Panels", "Front", keep_blank=True)
+    assert on.kept == 4 and on.kept_blank == 3 and on.left_out_by_value == {"Back": 1}
+    assert "or be blank (3 blank kept)" in on.note()
+    assert row_filter.apply(rows, "Panels", "Front, Gusset", mode="all", keep_blank=True).kept == 3  # blanks only
+
+
+async def test_refresh_keeps_front_rows_and_rows_without_panels(panelled, monkeypatch):
+    total, with_front = panelled
+    blank = sum(1 for i in range(total) if i % 4 == 2)
+    s = get_settings()
+    monkeypatch.setattr(s, "orders_filter_column", "Panels")
+    monkeypatch.setattr(s, "orders_filter_values", "Front")
+    monkeypatch.setattr(s, "orders_filter_blank", "keep")
+    run = await order_refresh.run()
+    assert run.ok, run.error
+    assert await _real_orders() == with_front + blank
+    monkeypatch.setattr(s, "orders_filter_blank", "leave_out")

@@ -56,6 +56,7 @@ _F = [
     Field("orders_filter_column", "orders", "str"),
     Field("orders_filter_values", "orders", "str"),
     Field("orders_filter_mode", "orders", "choice", choices=("any", "all")),
+    Field("orders_filter_blank", "orders", "choice", choices=("leave_out", "keep")),
     Field("order_refresh_minutes", "orders", "int", min=1, max=1440),
     Field("orders_stale_minutes", "orders", "int", min=2, max=10080),
     # ---- customers (SAP B1 Excel) ----

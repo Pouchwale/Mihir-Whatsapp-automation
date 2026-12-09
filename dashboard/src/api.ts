@@ -438,7 +438,8 @@ export interface Preview {
   column_choices?: Record<string, { parts: { value: string; rows: number }[]; values: { value: string; rows: number }[] }>;
 }
 export interface RowFilterResult {
-  on: boolean; column: string; wanted: string[]; mode: string; kept: number; left_out: number;
+  on: boolean; column: string; wanted: string[]; mode: string; keep_blank: boolean; kept_blank: number;
+  kept: number; left_out: number;
   left_out_by_value: Record<string, number>; note: string; error: string | null;
 }
 export interface OrdersSource {

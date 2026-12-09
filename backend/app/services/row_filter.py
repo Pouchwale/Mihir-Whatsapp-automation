@@ -3,6 +3,9 @@
 A value like "Front+Back+Gusset" is read as its parts (Front, Back, Gusset), so ticking Front keeps
 "Front", "Front+Back", "Back+Front" and "Front+Back+Gusset", and leaves out "Back", "Gusset",
 "Roll Form" and a blank cell. Capitals and spaces do not matter.
+
+A blank cell can be kept instead (`keep_blank`): labels and sleeves have no Panels at all, so
+"Panels include Front, or are blank" keeps front-panel pouches plus every label and sleeve.
 """
 from __future__ import annotations
 
@@ -46,6 +49,8 @@ class Filtered:
     column: str = ""
     wanted: list[str] = field(default_factory=list)
     mode: str = "any"
+    keep_blank: bool = False
+    kept_blank: int = 0
     kept: int = 0
     left_out: int = 0
     left_out_by_value: dict[str, int] = field(default_factory=dict)
@@ -56,38 +61,47 @@ class Filtered:
             return ""
         rule = (" and " if self.mode == "all" else " or ").join(self.wanted)
         out = f"{self.kept} of {self.kept + self.left_out} rows kept - {self.column} must include {rule}"
+        if self.keep_blank:
+            out += f", or be blank ({self.kept_blank} blank kept)"
         if self.left_out_by_value:
             out += "; left out: " + ", ".join(f"{v} {n}" for v, n in self.left_out_by_value.items())
         return out
 
     def to_dict(self) -> dict:
-        return {"on": self.on, "column": self.column, "wanted": self.wanted, "mode": self.mode, "kept": self.kept,
+        return {"on": self.on, "column": self.column, "wanted": self.wanted, "mode": self.mode,
+                "keep_blank": self.keep_blank, "kept_blank": self.kept_blank, "kept": self.kept,
                 "left_out": self.left_out, "left_out_by_value": self.left_out_by_value, "note": self.note(),
                 "error": self.error}
 
 
-def apply(rows: list[dict], column: str, values, mode: str = "any") -> Filtered:
-    """Rows to keep. Off (everything kept) when no column or nothing is ticked."""
+def apply(rows: list[dict], column: str, values, mode: str = "any", keep_blank: bool = False) -> Filtered:
+    """Rows to keep. Off (everything kept) when no column or nothing is ticked. With keep_blank a row
+    whose cell is empty is kept too (an item that has no such detail, like a label without Panels)."""
     column = (column or "").strip()
     wanted = wanted_list(values)
     if not column or not wanted:
         return Filtered(rows=rows, kept=len(rows))
     key = _header(rows, column)
     if key is None and rows:
-        return Filtered(rows=rows, on=True, column=column, wanted=wanted, mode=mode, kept=len(rows),
+        return Filtered(rows=rows, on=True, column=column, wanted=wanted, mode=mode, keep_blank=keep_blank, kept=len(rows),
                         error=f"the row filter column '{column}' is not in the table - pick it again or switch the filter off")
     want = {w.lower() for w in wanted}
     kept: list[dict] = []
     left: Counter = Counter()
+    blank = 0
     for r in rows:
         have = {p.lower() for p in parts(r.get(key))}
         ok = want <= have if mode == "all" else bool(want & have)
+        if not have and keep_blank:
+            ok = True
+            blank += 1
         if ok:
             kept.append(r)
         else:
             cell = str(r.get(key) or "").strip()
             left[cell or "(blank)"] += 1
-    return Filtered(rows=kept, on=True, column=key or column, wanted=wanted, mode=mode, kept=len(kept),
+    return Filtered(rows=kept, on=True, column=key or column, wanted=wanted, mode=mode, keep_blank=keep_blank,
+                    kept_blank=blank, kept=len(kept),
                     left_out=sum(left.values()), left_out_by_value=dict(left.most_common()))
 
 
