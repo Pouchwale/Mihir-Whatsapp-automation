@@ -828,8 +828,11 @@ function DataListPanel({ node, doc, input, setInput, lang, sideBySide }: {
       </label>
       <LineChoices label="Each row reads" fields={fields} key={`t-${node.id}`}
         value={input.title_line || (input.title_field ? `{${input.title_field}}` : "")}
-        presets={[{ label: "SO number", line: "{so_no}" }, { label: "Item code", line: "{fg_item_code}" },
-          { label: "SO and item", line: "SO {so_no} · {fg_item_code}" }, { label: "PO number", line: "{po_no}" }]}
+        presets={(chosen?.group ?? "so") === "line"
+          ? [{ label: "SO number", line: "{so_no}" }, { label: "Item code", line: "{fg_item_code}" },
+            { label: "SO and item", line: "SO {so_no} · {fg_item_code}" }, { label: "PO number", line: "{po_no}" }]
+          : [{ label: "SO number", line: "{so_no}" }, { label: "SO and PO", line: "SO {so_no} · PO {po_no}" },
+            { label: "PO number", line: "{po_no}" }]}
         onChange={(line) => {
           const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
           setInput(one ? { title_field: one[1], title_line: "" } : { title_line: line, title_field: input.title_field || "so_no" });

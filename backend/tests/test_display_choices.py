@@ -79,3 +79,46 @@ async def test_the_date_style_is_saved(restore_options):
 def test_own_row_lines_are_not_mistaken_for_blank_values():
     got = [i.message for i in validate_graph(own_lines())]
     assert not [m for m in got if "would come out blank" in m], got
+
+
+# ---------------- bugs found in review ----------------
+async def test_a_whole_order_row_titled_with_its_items_is_checked_by_its_so():
+    rows = [dict(ROWS[0], fg_item_code="FG-2001, FG-2002")]
+    asked: list[tuple] = []
+
+    async def look(rule, value):
+        asked.append((rule.get("source"), value))
+        return {"value": value, "status": "Printing", "so": value, "po": "", "items": "FG-2001, FG-2002", "count": "2"}
+
+    d = own_lines(title="SO {so_no} · {fg_item_code}", show="auto")
+    graph = schema.parse(d)
+    first = await engine.start(graph, data=stub_rows(rows))
+    tapped = first.messages[0].options.items[0].title
+    turn = await engine.advance(graph, first.state, tapped, data=stub_rows(rows), lookup=look)
+    assert asked == [("so", "45240")] and turn.stopped == "end"
+    assert any("lists whole orders" in i.message for i in validate_graph(d) if i.level == "warn")
+
+
+def test_bold_around_a_status_of_several_lines_is_marked_on_each_line():
+    state = engine.RunState(vars={"so_status": "• A: Done - Printing\n• B: Wait"})
+    assert engine.render("Status: *{so_status}*", state) == "Status: *• A: Done - Printing*\n*• B: Wait*"
+    state.vars["so_status"] = "Wait"
+    assert engine.render("Status: *{so_status}*", state) == "Status: *Wait*"
+    assert engine.render("_{missing}_ {so_status}", state) == "_{missing}_ Wait"
+
+
+@pytest.mark.parametrize("today, written, op, expect", [
+    ("9 Dec 2026", "09/12/2026", "eq", True),
+    ("09/12/2026", "9 December 2026", "eq", True),
+    ("9 Dec 2026", "2026-12-10", "lt", True),
+    ("09-12-2026", "08/12/26", "gt", True),
+    ("9 Dec 2026", "10/12/2026", "eq", False),
+])
+def test_sys_date_compares_as_a_date_in_any_style(today, written, op, expect):
+    state = engine.RunState(vars={"sys.date": today})
+    assert engine._test({"var": "sys.date", "op": op, "value": written}, state) is expect
+
+
+def test_a_customers_own_answer_is_never_filled_in_again():
+    state = engine.RunState(vars={"note": "line one\n{sys.phone}", "sys.phone": "910000000000"})
+    assert engine.render("*{note}*", state) == "*line one*\n*{sys.phone}*"

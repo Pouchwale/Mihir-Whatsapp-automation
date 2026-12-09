@@ -730,6 +730,10 @@ def _test(when: dict, state: RunState) -> bool:
     if op == "between":
         return _between(left, right)
     a, b = left.strip().casefold(), right.strip().casefold()
+    if str(when.get("var") or "") == "sys.date" and op in ("eq", "ne", "gt", "gte", "lt", "lte"):
+        x, y = _as_date(a), _as_date(b)
+        if x is not None and y is not None:
+            return {"eq": x == y, "ne": x != y, "gt": x > y, "gte": x >= y, "lt": x < y, "lte": x <= y}[op]
     if op == "eq":
         return a == b
     if op == "ne":
@@ -747,6 +751,25 @@ def _test(when: dict, state: RunState) -> bool:
             return False
         return {"gt": x > y, "gte": x >= y, "lt": x < y, "lte": x <= y}[op]
     return False
+
+
+_MON = {m: i + 1 for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+
+def _as_date(v: str) -> tuple[int, int, int] | None:
+    """09/12/2026, 9-12-2026, 9.12.26, 9 Dec 2026, 9 December, 2026, 2026-12-09 -> (2026, 12, 9)."""
+    v = v.strip().casefold().replace(",", " ")
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", v)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    elif m := re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})", v):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    elif m := re.fullmatch(r"(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{2}|\d{4})", v):
+        d, mo, y = int(m.group(1)), _MON.get(m.group(2), 0), int(m.group(3))
+    else:
+        return None
+    y = y + 2000 if y < 100 else y
+    return (y, mo, d) if 1 <= mo <= 12 and 1 <= d <= 31 else None
 
 
 def _between(left: str, span: str) -> bool:
@@ -783,6 +806,7 @@ def _value(name: str, state: RunState) -> str:
 
 # ---------------- rendering ----------------
 _PLACEHOLDER = re.compile(r"\{([A-Za-z][A-Za-z0-9_.]{0,40})\}")
+_WRAPPED = re.compile(r"([*_~])\{([A-Za-z][A-Za-z0-9_.]{0,40})\}\1|\{([A-Za-z][A-Za-z0-9_.]{0,40})\}")
 
 
 def render(text: str, state: RunState) -> str:
@@ -794,13 +818,24 @@ def render(text: str, state: RunState) -> str:
     if not text or "{" not in text:
         return text or ""
 
-    def fill(m: re.Match) -> str:
-        key = m.group(1)
-        if key == "sys.language":
-            return state.language
-        return state.vars.get(key, m.group(0))
+    def value(key: str) -> str | None:
+        return state.language if key == "sys.language" else state.vars.get(key)
 
-    return _PLACEHOLDER.sub(fill, text)
+    def fill(m: re.Match) -> str:
+        # one pass, so text inside a value (a customer's own answer) is never filled in again
+        if m.group(3) is not None:
+            got = value(m.group(3))
+            return m.group(0) if got is None else got
+        # WhatsApp formatting stops at a line break, so "*{status}*" holding "• A: Done\n• B: Wait"
+        # would show the stars: each line gets its own pair instead
+        mark, got = m.group(1), value(m.group(2))
+        if got is None:
+            return m.group(0)
+        if "\n" not in str(got):
+            return f"{mark}{got}{mark}"
+        return "\n".join(f"{mark}{line.strip()}{mark}" if line.strip() else line for line in str(got).split("\n"))
+
+    return _WRAPPED.sub(fill, text)
 
 
 def _options(node: dict, state: RunState) -> menus.Options | None:
@@ -1085,6 +1120,8 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     own = str(spec.get("title_line") or "")
     if own.strip():  # an own line names the row by the most exact code in it
         title_field = next((f for f in ("fg_item_code", "so_no", "po_no") if f"{{{f}}}" in own and row.get(f)), "so_no")
+    if title_field == "fg_item_code" and "," in str(row.get("fg_item_code") or ""):
+        title_field = "so_no"  # a whole order's row lists several items ("FG-1, FG-2"): check the order
     source = by_field.get(title_field, "so")
     key = str(row.get(title_field if title_field in by_field else "so_no") or "")
     if str(got.get("source") or "") == "orders" and lookup is not None and key:

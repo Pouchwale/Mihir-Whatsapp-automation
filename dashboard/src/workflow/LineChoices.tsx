@@ -61,8 +61,15 @@ export function LineChoices({ label, value, presets, onChange, fields, sample = 
 
 /** Steps whose answer is an order, and the names later steps can use for it. */
 export function orderAnswers(doc: WorkflowDoc): { store: string; title: string; picked: boolean }[] {
+  // only answers that are an order: an SO / PO / item check, or a pick from a list of orders - a
+  // customer-code check or a customer list has no SO or status to show
+  const ordersStep = (from?: string) => {
+    const step = doc.nodes.find((d) => d.type === "data" && d.store === from);
+    return !!step && (step.source ?? "orders") === "orders";
+  };
   return doc.nodes.filter((n) => n.type === "question" && (n.store ?? "").trim()
-    && (n.validate?.type === "lookup" || n.input?.kind === "data_list"))
+    && ((n.validate?.type === "lookup" && ["so", "po", "fg"].includes(String(n.validate?.source ?? "")))
+      || (n.input?.kind === "data_list" && ordersStep(n.input?.from))))
     .map((n) => ({ store: n.store as string, title: n.title || (n.store as string), picked: n.input?.kind === "data_list" }));
 }
 

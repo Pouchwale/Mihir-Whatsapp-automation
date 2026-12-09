@@ -721,6 +721,11 @@ def _check_data_list(nid: str, node: dict, spec: dict, issues: list[Issue], by_i
     if own and not any(f"{{{k}}}" in own for k in DATA_KEY_FIELDS):
         issues.append(Issue("warn", f"The row title of {name} has no SO, PO, item or customer code in it, so two rows "
                                     "can read the same and the customer cannot tell them apart.", nid, "input.title_line"))
+    names_item = own and "{fg_item_code}" in own or (not own and title == "fg_item_code")
+    if names_item and str(data_node.get("group") or "so") != "line":
+        issues.append(Issue("warn", f"{name} names each row by its item code, but its Find-in-your-data step lists whole "
+                                    "orders, so a row can read \"FG-1, FG-2\" and be cut short. Set that step to one row "
+                                    "per item, or name rows by the SO.", nid, "input.title_line" if own else "input.title_field"))
     if not title and not own:
         issues.append(Issue("fail", f"{name} does not say what each row should read. Choose the field the customer "
                                     "sees, e.g. the SO number.", nid, "input.title_field"))

@@ -8,12 +8,12 @@ import pytest
 from sqlalchemy import delete
 
 from app.db import session_scope
-from app.models import Customer, OrderCache, utcnow
+from app.models import Customer, OrderCache, Session, utcnow
 from app.services import status_names
 from app.services.intent import regex_parse
 from tests.flow import L, SHREE, open_menu, send, tap, titles
 
-ME = "919000000101"
+ME = "917777777777"  # an obvious test double, never a real customer
 NAME = "Wording Test Co"
 SOS = ("77100", "77200", "77300")
 
@@ -72,6 +72,7 @@ async def ppc(clean_sessions, wording):
     async with session_scope() as db:
         await db.execute(delete(OrderCache).where(OrderCache.so_no.in_(SOS)))
         await db.execute(delete(Customer).where(Customer.phone_e164 == ME))
+        await db.execute(delete(Session).where(Session.phone_e164 == ME))  # the number is shared with other tests
 
 
 @pytest.mark.asyncio

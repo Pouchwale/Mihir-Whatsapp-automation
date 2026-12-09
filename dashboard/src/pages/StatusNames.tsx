@@ -24,6 +24,10 @@ export default function StatusNames() {
   useEffect(() => { if (data) { setNames(data.names); setOpts(data.options ?? DEFAULT_OPTS); } }, [data]);
 
   // every status in the order table now, plus wording saved for statuses not in it at the moment
+  const everyKey: string[] = useMemo(() => {
+    const seen = (data?.seen ?? []).map((s) => s.key);
+    return [...seen, ...Object.keys(names).filter((k) => !seen.includes(k))];
+  }, [data, names]);
   const rows: StatusSeen[] = useMemo(() => {
     const seen = data?.seen ?? [];
     const known = new Set(seen.map((s) => s.key));
@@ -119,10 +123,10 @@ export default function StatusNames() {
         <div className="flex items-center gap-3">
           <div className="font-medium">Stages customers see</div>
           <span className="text-xs text-slate-500">
-            {rows.length - rows.filter((r) => hidden.has(r.key)).length} of {rows.length} shown · switch a stage off below to keep it to yourselves
+            {everyKey.filter((k) => !hidden.has(k)).length} of {everyKey.length} shown · switch a stage off below to keep it to yourselves
           </span>
-          <button className="btn-ghost text-xs ml-auto" onClick={() => setShown(rows.map((r) => r.key), true)}>Show all</button>
-          <button className="btn-ghost text-xs" onClick={() => setShown(rows.map((r) => r.key), false)}>Hide all</button>
+          <button className="btn-ghost text-xs ml-auto" onClick={() => setShown(everyKey, true)}>Show all</button>
+          <button className="btn-ghost text-xs" onClick={() => setShown(everyKey, false)}>Hide all</button>
         </div>
         <div className="text-sm text-slate-600">A hidden stage is never named to a customer. They read this instead, without its date, and moving from one hidden stage to another sends no auto-update:</div>
         <div className="grid md:grid-cols-3 gap-2">
