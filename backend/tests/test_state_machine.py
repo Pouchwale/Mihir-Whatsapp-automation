@@ -34,9 +34,11 @@ async def test_anything_first_gets_the_greeting_even_a_code(clean_sessions):
     # not a language answer -> asked again, nothing else happens
     r = await send(SHREE, "45231")
     assert r.outcome == "ask_language" and len(r.replies) == 1 and await step_of(SHREE) == "LANG"
-    # typed language works as well as the button
+    # typed language works as well as the button, and the SO they opened with is answered at once
     r = await send(SHREE, "english")
-    assert r.outcome == "menu" and r.reply_text == "Hello Shree Packaging Pvt Ltd, how can we help you today?"
+    assert r.outcome == "status_delivered" and "SO 45231" in r.reply_text
+    r = await send(SHREE, "menu")
+    assert r.reply_text == "Hello Shree Packaging Pvt Ltd, how can we help you today?"
     assert titles(r) == MENU_BUTTONS["en"] and await step_of(SHREE) == "MENU"
 
 
@@ -100,9 +102,12 @@ async def test_multi_item_so_offers_item_buttons(clean_sessions):
     assert titles(r) == ["SO 45240"]
     r = await tap(MEHTA, "SO 45240")
     assert r.outcome == "ask_fg" and "SO 45240 has 3 items" in r.reply_text and await step_of(MEHTA) == "AWAIT_FG"
-    assert r.options["kind"] == "buttons" and titles(r) == ["FG-2001", "FG-2002", "FG-2003"]
+    # the items have descriptions, which only fit under a list row (a button holds the code only)
+    assert r.options["kind"] == "list" and titles(r) == ["FG-2001", "FG-2002", "FG-2003"]
+    assert all(i["description"] for i in r.options["items"])
     r = await tap(MEHTA, "FG-2002")
-    assert r.outcome == "status_delivered" and "Order: SO 45240, item FG-2002\nReal Status: Printing" in r.reply_text
+    assert r.outcome == "status_delivered" and "Order: SO 45240, item FG-2002 (" in r.reply_text
+    assert "Real Status: Printing" in r.reply_text
     assert await step_of(MEHTA) == "DONE"
 
 
@@ -193,10 +198,10 @@ async def test_idle_timeout_starts_a_new_window(clean_sessions):
 
 # ---------------- verification ----------------
 @pytest.mark.asyncio
-async def test_mismatch_gives_verify_failed_and_restarts(clean_sessions):
+async def test_someone_elses_so_reads_as_not_found_and_the_chat_goes_on(clean_sessions):
     await open_menu(ANAND)
-    r = await say(ANAND, "45231")  # exists but belongs to Shree -> mismatch -> verify failed (trilingual)
-    assert "could not verify" in r and "क्षमा" in r and "માફ" in r and await step_of(ANAND) == "START"
+    r = await say(ANAND, "45231")  # exists but belongs to Shree: told only "not found under your account"
+    assert "could not find that SO number" in r and "could not verify" not in r and await step_of(ANAND) == "AWAIT_SO"
 
 
 @pytest.mark.asyncio
@@ -209,7 +214,7 @@ async def test_unknown_phone_verify_failed(clean_sessions):
 async def test_trailing_space_name_is_a_mismatch(clean_sessions):
     await open_menu(PATEL)
     r = await say(PATEL, "45260")
-    assert "could not verify" in r
+    assert "could not find that SO number" in r
 
 
 # ---------------- voice ----------------

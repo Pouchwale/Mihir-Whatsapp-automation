@@ -61,8 +61,8 @@ async def test_a_name_that_does_not_match_byte_for_byte_is_refused(clean_session
     await open_menu(phone)
     r = await send(phone, so)
     assert r.outcome == "mismatch"
-    assert "could not verify" in r.reply_text
-    assert await step_of(phone) == "START"
+    assert "could not find that SO number" in r.reply_text  # same as an SO that does not exist
+    assert await step_of(phone) == "AWAIT_SO"  # they can try again
     logs = await mismatch_logs(phone)
     assert logs and logs[-1].so_no == so and logs[-1].excel_name != logs[-1].api_name
 

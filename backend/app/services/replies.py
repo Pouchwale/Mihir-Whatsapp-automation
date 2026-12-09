@@ -169,6 +169,7 @@ class ReplyContext:
     so_no: str | None = None
     po_no: str | None = None
     fg_code: str | None = None
+    fg_description: str | None = None  # shown in brackets after the item code
     n_items: int | None = None
     value: str | None = None
     customer_name: str | None = None
@@ -185,6 +186,8 @@ def render_text(text: str, lang: str, ctx: ReplyContext) -> str:
     item = ""
     if ctx.fg_code:
         item = {"en": f", item {ctx.fg_code}", "hi": f", आइटम {ctx.fg_code}", "gu": f", આઇટમ {ctx.fg_code}"}[lang]
+        if ctx.fg_description:
+            item += f" ({ctx.fg_description})"
     name = (ctx.customer_name or "").strip()
     out = text.format(
         real_status=ctx.real_status or "",

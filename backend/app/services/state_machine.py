@@ -24,14 +24,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..models import Session, utcnow
-from . import menus, repeat, templates
-from .intent import Parsed
+from . import menus, repeat, status_names, templates
+from .intent import Parsed, regex_parse
 from .menus import Options
 from .replies import ReplyContext
 from .verify import customer_orders, filter_fg, find_customer, find_new_customer, lookup_orders, new_customer_name
 
 LANGS = ("en", "hi", "gu")
 LANG_INTENTS = {"lang_en": "en", "lang_hi": "hi", "lang_gu": "gu"}
+LATER = "later"  # pending_kind: what the customer asked before choosing a language, answered right after
 
 
 @dataclass
@@ -109,17 +110,26 @@ async def step(db: AsyncSession, session: Session, parsed: Parsed, from_audio: b
     if parsed.intent in LANG_INTENTS:
         session.language = lang = LANG_INTENTS[parsed.intent]
         session.lang_chosen = True
-        return [_main_menu(session, ctx, lang)]
+        later = session.pending_value if session.pending_kind == LATER else None
+        menu = _main_menu(session, ctx, lang)
+        if later:
+            # they opened with an SO / item code (or "order status"): answer it now instead of
+            # making them type it again
+            session.step = "AWAIT_SO"
+            return await step(db, session, regex_parse(later, step="AWAIT_SO"), from_audio=False)
+        return [menu]
 
     # 4. first message of a new window: greeting, then the language question
     if session.step == "START":
         clear_order_state(session)
         session.step = "LANG"
+        _remember_for_later(session, parsed, from_audio)
         return [
             Outcome("welcome_first", ctx(), "welcome", lang),
             Outcome("ask_language", ctx(), "ask_language", lang, options=menus.language_buttons(lang)),
         ]
     if session.step == "LANG":  # anything but a language answer -> ask again
+        _remember_for_later(session, parsed, from_audio)
         return [Outcome("ask_language", ctx(), "ask_language", lang, options=menus.language_buttons(lang))]
 
     # 5. resolve what the customer gave us (typed or tapped)
@@ -250,8 +260,11 @@ async def _lookup_so(db, session, customer, so_no, po_no, fg_code, ctx, lang) ->
         session.step = "AWAIT_SO"
         return Outcome("not_found", ctx(so_no=so_no or po_no), "not_found", lang, options=menus.buttons_for("not_found", lang))
     if result.kind == "mismatch":
-        reset(session)
-        return Outcome("verify_failed", ReplyContext(support=ctx().support), "mismatch", lang)
+        # Someone else's SO (or a typo that hits one). Say only "not found under your account" - the
+        # same as an SO that does not exist, so nothing about other customers leaks - and let them try
+        # again. The refusal is still in Name mismatches for the team to look at.
+        session.step = "AWAIT_SO"
+        return Outcome("not_found", ctx(so_no=so_no or po_no), "mismatch", lang, options=menus.buttons_for("not_found", lang))
 
     session.so_no = result.so_no
     session.po_no = po_no
@@ -261,8 +274,8 @@ async def _lookup_so(db, session, customer, so_no, po_no, fg_code, ctx, lang) ->
         rows_fg = filter_fg(rows, fg_code)
         if rows_fg:
             rows = rows_fg
-    if len(rows) == 1:
-        return _deliver(session, rows[0], multi=_multi_item_so(result.rows), ctx=ctx, lang=lang)
+    if len({r.fg_item_code for r in rows}) == 1:  # one item, even if PPC lists it on several lines
+        return _deliver(session, rows, multi=_multi_item_so(result.rows), ctx=ctx, lang=lang)
     session.step = "AWAIT_FG"
     return _ask_fg_outcome(result.so_no, rows, ctx, lang)
 
@@ -270,12 +283,11 @@ async def _lookup_so(db, session, customer, so_no, po_no, fg_code, ctx, lang) ->
 async def _lookup_fg(db, session, customer, fg_code, ctx, lang) -> Outcome:
     settings = get_settings()
     result = await lookup_orders(db, customer, so_no=session.so_no)
-    if result.kind != "ok":
-        reset(session)
-        return Outcome("verify_failed" if result.kind == "mismatch" else "not_found", ctx(), result.kind, lang)
+    if result.kind != "ok":  # the SO went from the order table meanwhile: show their orders again
+        return await _so_menu(db, session, customer, ctx, lang)
     rows = filter_fg(result.rows, fg_code)
     if rows:
-        return _deliver(session, rows[0], multi=True, ctx=ctx, lang=lang)
+        return _deliver(session, rows, multi=True, ctx=ctx, lang=lang)
     session.attempts += 1
     if session.attempts >= settings.fg_max_attempts:
         clear_order_state(session)
@@ -286,8 +298,12 @@ async def _lookup_fg(db, session, customer, fg_code, ctx, lang) -> Outcome:
                    options=opts or menus.buttons_for("ask_fg_retry", lang))
 
 
-def _deliver(session, row, multi: bool, ctx, lang) -> Outcome:
-    """The one message that carries order data: only real_status, never connection_status."""
+def _deliver(session, rows, multi: bool, ctx, lang) -> Outcome:
+    """The one message that carries order data: only real_status, never connection_status.
+
+    `rows` are the lines of ONE item of one SO. PPC sometimes lists the same item twice (two lots);
+    each different status is shown, in the owner's wording, one per line."""
+    row = rows[0]
     if repeat.too_many(repeat.note(session, f"{row.so_no}/{row.fg_item_code or ''}")):
         # the same order, again and again: repeating the status is no answer, so say so and stop
         so, fg = row.so_no, row.fg_item_code
@@ -298,11 +314,37 @@ def _deliver(session, row, multi: bool, ctx, lang) -> Outcome:
     session.attempts = 0
     return Outcome(
         "result",
-        ctx(real_status=row.real_status, so_no=row.so_no, po_no=row.po_no, fg_code=row.fg_item_code if multi else None),
+        ctx(real_status=_status_text(rows, lang), so_no=row.so_no, po_no=row.po_no,
+            fg_code=row.fg_item_code if multi else None, fg_description=menus.describe(row) if multi else None),
         "status_delivered",
         lang,
         options=menus.buttons_for("result", lang),
     )
+
+
+def _status_text(rows, lang) -> str:
+    shown = list(dict.fromkeys(t for t in (status_names.display(r.real_status, lang) for r in rows) if t))
+    return shown[0] if len(shown) == 1 else "\n".join(f"• {t}" for t in shown)
+
+
+def _remember_for_later(session, parsed: Parsed, from_audio: bool) -> None:
+    """The first message of a window may already ask for an order ("34300", "status of FGPO5445").
+    The language question still comes first, so keep what they asked and answer it once a language is
+    chosen. A voice note is not kept: its numbers are a guess until the customer confirms them."""
+    if from_audio:
+        return
+    parts = []
+    if parsed.so_no:
+        parts.append(f"SO {parsed.so_no}")
+    if parsed.po_no:
+        parts.append(f"PO {parsed.po_no}")
+    if parsed.fg_code:
+        parts.append(f"item {parsed.fg_code}")
+    parts += parsed.bare_codes[:1] if not parts else []
+    if not parts and parsed.intent == "order_status":
+        parts = ["order status"]
+    if parts:
+        session.pending_kind, session.pending_value = LATER, " ".join(parts)[:100]
 
 
 def _multi_item_so(rows) -> bool:

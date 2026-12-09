@@ -16,7 +16,7 @@ export default function Mismatches() {
     <div className="space-y-4">
       <div>
         <h1 className="page-title">Name mismatches</h1>
-        <p className="text-sm text-slate-500">A customer asked for an SO that exists, but the API's customer name is not byte-identical to the Excel name. The customer got the verification-failed message. Fix the name in SAP or the API source.</p>
+        <p className="text-sm text-slate-500">A customer asked for an SO that exists, but the API's customer name is not byte-identical to the Excel name. The customer was told the SO was not found under their account and could try again. Fix the name in SAP or the API source.</p>
       </div>
       <ErrorBox msg={error} />
       <div className="card p-0 overflow-auto">

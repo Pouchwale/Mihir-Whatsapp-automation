@@ -9,6 +9,7 @@ something the intent parser understands ("SO 45240", "FG-2002", "Yes", "Check an
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
@@ -181,12 +182,44 @@ def so_list(rows, lang: str) -> Options | None:
     )
 
 
-def fg_list(rows, lang: str) -> Options | None:
-    """One row per FG item of one SO. Returns None if more than 10 (caller falls back to text)."""
-    codes: list[str] = []
+# where an item's description may sit when the order source maps it as one of the owner's own columns
+_DESC_KEYS = ("fg_des", "fg_desc", "fg_description", "item_description", "item_desc", "description")
+
+
+def describe(row) -> str:
+    """What the item IS, for the customer to recognise it: the description column, else the owner's
+    own description column (the PPC feed sends it as fg_des)."""
+    got = (getattr(row, "fg_description", None) or "").strip()
+    if got:
+        return got
+    try:
+        extra = json.loads(getattr(row, "extra", None) or "{}")
+    except (TypeError, ValueError):
+        return ""
+    if isinstance(extra, dict):
+        for k in _DESC_KEYS:
+            v = str(extra.get(k) or "").strip()
+            if v:
+                return v
+    return ""
+
+
+def _items(rows) -> list[tuple[str, str]]:
+    """(code, description) per distinct item, in order; an item listed twice keeps its first description."""
+    out: dict[str, str] = {}
     for r in rows:
-        if r.fg_item_code and r.fg_item_code not in codes:
-            codes.append(r.fg_item_code)
+        if r.fg_item_code and r.fg_item_code not in out:
+            out[r.fg_item_code] = describe(r)
+        elif r.fg_item_code and not out[r.fg_item_code]:
+            out[r.fg_item_code] = describe(r)
+    return list(out.items())
+
+
+def fg_list(rows, lang: str) -> Options | None:
+    """One row per FG item of one SO, its description under the code. Returns None if more than 10
+    (caller falls back to text)."""
+    items = _items(rows)
+    codes = [c for c, _ in items]
     if not codes or len(codes) > LIST_ROWS_MAX:
         if codes:
             log.info("fg_list_too_long_fallback_text", n=len(codes))
@@ -194,7 +227,7 @@ def fg_list(rows, lang: str) -> Options | None:
     so = rows[0].so_no
     return Options(
         kind="list",
-        items=[Option(title=_cut(c, ROW_TITLE_MAX)) for c in codes],
+        items=[Option(title=_cut(c, ROW_TITLE_MAX), description=_cut(d, ROW_DESC_MAX)) for c, d in items],
         button_text=_cut(label("select_item", lang), LIST_BUTTON_MAX),
         section_title=_cut(label("items_of_so", lang, so=so), SECTION_TITLE_MAX),
         footer=_cut(label("type_hint", lang), FOOTER_MAX),
@@ -221,12 +254,12 @@ def so_options(rows, lang: str, style: str = "auto") -> Options | None:
 
 
 def fg_options(rows, lang: str, style: str = "auto") -> Options | None:
-    """Item choices: buttons when 3 or fewer (style=auto), else a list; None when more than 10."""
-    codes: list[str] = []
-    for r in rows:
-        if r.fg_item_code and r.fg_item_code not in codes:
-            codes.append(r.fg_item_code)
-    if style == "auto" and 0 < len(codes) <= BUTTONS_MAX:
+    """Item choices: buttons when 3 or fewer (style=auto), else a list; None when more than 10.
+    A button has room for the code only, so items that have a description always come as a list,
+    where the description shows under each code."""
+    items = _items(rows)
+    codes = [c for c, _ in items]
+    if style == "auto" and 0 < len(codes) <= BUTTONS_MAX and not any(d for _, d in items):
         return Options(kind="buttons", items=[Option(_cut(c, BUTTON_TEXT_MAX)) for c in codes])
     return fg_list(rows, lang)
 

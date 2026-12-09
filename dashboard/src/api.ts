@@ -492,6 +492,13 @@ export const autoUpdates = {
   send: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
   discard: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/discard", { method: "POST", body: JSON.stringify({ ids }) }),
 };
+export type StatusWording = Partial<Record<"en" | "hi" | "gu", string>>;
+export type StatusSeen = { key: string; lines: number; example: string; default: string };
+export const statusNames = {
+  get: () => req<{ names: Record<string, StatusWording>; seen: StatusSeen[] }>("/status-names"),
+  save: (names: Record<string, StatusWording>) => req<{ ok: boolean; names: Record<string, StatusWording> }>(
+    "/status-names", { method: "PUT", body: JSON.stringify({ names }) }),
+};
 export const testData = {
   list: () => req<{ customers: TestCustomer[]; orders: TestOrder[]; match_by: string; real: { customers: number; orders: number } }>("/test-data"),
   addCustomer: (c: { phone: string; name: string; code: string }) => req<TestCustomer>("/test-data/customers", { method: "POST", body: JSON.stringify(c) }),

@@ -83,6 +83,19 @@ _CONTACT = re.compile(r"^\s*(contact\s*us|contact|support|help|helpline|call|pho
 _BYE = re.compile(r"^\s*(done|thanks?|thank\s*you|thx|ty|bye|ok\s*thanks|ok\s*bye|हो\s*गया|धन्यवाद|शुक्रिया|થઈ\s*ગયું|આભાર)" + _WHOLE, re.I)
 
 
+# "34 300", "34-300", "3 4300": one number typed with a space, dash or dot in it. Only a short first
+# group (1-3 digits) joins, so two whole numbers side by side ("34300 34301") stay two numbers.
+_SPLIT_NUMBER = re.compile(r"(?<![\w\-/])(\d{1,3})[ .\-](\d{2,4})(?![\w\-/])")
+
+
+def join_split_numbers(text: str) -> str:
+    def one(m: re.Match) -> str:
+        joined = m.group(1) + m.group(2)
+        return joined if 4 <= len(joined) <= 7 else m.group(0)
+
+    return _SPLIT_NUMBER.sub(one, text)
+
+
 def _norm_code(c: str) -> str:
     c = c.strip().upper().rstrip(".,;:")
     c = re.sub(r"^(SO|PO|FG)\s+", r"\1-", c)
@@ -164,6 +177,7 @@ def regex_parse(text: str, use_labels: bool = True, step: str | None = None) -> 
     if wi:
         p.intent = wi
         return p
+    t = join_split_numbers(t)
     # 1. glued tokens first (PO-7781, FG-2003, SO45231) so their prefix survives
     glued_spans: list[tuple[int, int]] = []
     for m in _GLUED.finditer(t):
