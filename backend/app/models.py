@@ -43,6 +43,7 @@ class OrderCache(Base):
     real_status: Mapped[str | None] = mapped_column(String(100))  # the only field shown to customer
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     is_test: Mapped[bool] = mapped_column(Boolean, default=False)  # Test data page; kept by the order refresh
+    source_name: Mapped[str | None] = mapped_column(String(80))  # which report/URL the row came from
 
 
 STEPS = ("START", "AWAIT_SO", "CONFIRM", "AWAIT_FG", "DONE", "FAILED")
@@ -123,6 +124,7 @@ class SyncRun(Base):
     warnings: Mapped[str | None] = mapped_column(Text)  # JSON list
     error: Mapped[str | None] = mapped_column(Text)
     backup_path: Mapped[str | None] = mapped_column(String(500))  # the copy kept by services/backup.py
+    sources: Mapped[str | None] = mapped_column(Text)  # JSON: per source URL, rows fetched/left out/skipped/kept
 
 
 class Template(Base):

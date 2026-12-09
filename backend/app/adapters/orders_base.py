@@ -60,6 +60,9 @@ class FetchResult:
     # file of its own, so it writes its rows out as CSV.
     raw: bytes | None = None
     suffix: str = ""
+    # Where the rows came from, in order: [{"name", "url", "rows"}]. Several URLs give one entry each,
+    # and their rows follow one another in raw_rows. Empty for a source with a single origin.
+    sources: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -72,6 +75,8 @@ class MappedResult:
     skipped: int = 0
     # the first few skipped rows, with the reason - a count on its own cannot be acted on
     skipped_rows: list[dict] = field(default_factory=list)
+    # for each row kept, its position in the input (so a row can be traced back to its source)
+    kept_index: list[int] = field(default_factory=list)
 
 
 SKIPPED_SHOWN = 50
@@ -167,6 +172,7 @@ def map_rows(raw_rows: list[dict], column_map: dict[str, str], custom: list[dict
                             [], 0)
 
     rows: list[OrderRow] = []
+    kept_index: list[int] = []
     skipped = 0
     skipped_rows: list[dict] = []
     why: dict[str, int] = {}  # counted for EVERY skipped row, not just the ones listed below
@@ -206,10 +212,11 @@ def map_rows(raw_rows: list[dict], column_map: dict[str, str], custom: list[dict
                 skipped_rows.append({"row": line_no, "reason": why_row, **shown})
             continue
         rows.append(row)
+        kept_index.append(line_no - 2)
     if skipped:
         said = {"empty row": "empty", "no order number": "without an order number",
                 "no customer name": "without a customer name", "no customer code": "without a customer code"}
         detail = ", ".join(f"{n} {said.get(reason, reason)}" for reason, n in why.items())
         more = " (the first 50 are listed)" if skipped > SKIPPED_SHOWN else ""
         warnings.append(f"{skipped} row(s) skipped: {detail}{more}")
-    return MappedResult(rows, headers, resolved, warnings, missing, skipped, skipped_rows)
+    return MappedResult(rows, headers, resolved, warnings, missing, skipped, skipped_rows, kept_index)

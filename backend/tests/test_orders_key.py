@@ -88,3 +88,11 @@ async def test_several_reports_are_read_and_joined_into_one_table():
 
 def test_one_url_per_line():
     assert urls(" a\nb  c ") == ["a", "b", "c"] and urls("") == []
+
+
+def test_four_long_urls_still_fit_in_a_sync_run():
+    base = "https://inventory-data-sync.replit.app/api/advanced-api/data?reportId="
+    s = _settings("\n".join(base + r for r in ("bom-pouch-open", "bom-pouch-archived",
+                                               "bom-label-sleeve-open", "bom-label-sleeve-archived")))
+    d = HttpSource(s).describe()
+    assert len(d) <= 255 and "4 URLs" in d and "bom-label-sleeve-archived" in d

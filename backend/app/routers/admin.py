@@ -66,6 +66,7 @@ def _run_dict(r: SyncRun) -> dict:
         "rejected_rows": json.loads(r.rejected_rows) if r.rejected_rows else [],
         "raw_headers": json.loads(r.raw_headers) if r.raw_headers else [],
         "warnings": json.loads(r.warnings) if r.warnings else [], "error": r.error,
+        "sources": json.loads(r.sources) if getattr(r, "sources", None) else [],
     }
 
 
@@ -238,6 +239,12 @@ async def overview(db: AsyncSession = Depends(get_db)):
     customers = await db.scalar(select(func.count(Customer.phone_e164)))
     orders = await db.scalar(select(func.count(OrderCache.id)))
     distinct_so = await db.scalar(select(func.count(func.distinct(OrderCache.so_no))))
+    # what is in the cache right now, by where it came from (test orders on their own line)
+    by_src = (await db.execute(select(OrderCache.source_name, OrderCache.is_test, func.count(OrderCache.id),
+                                      func.count(func.distinct(OrderCache.so_no)))
+                               .group_by(OrderCache.source_name, OrderCache.is_test))).all()
+    orders_by_source = [{"name": "Test orders" if t else (n or ""), "test": bool(t), "rows": c, "so": so}
+                        for n, t, c, so in by_src]
     active_cut = utcnow() - timedelta(minutes=s.session_timeout_min)
     active_sessions = await db.scalar(select(func.count(Session.phone_e164)).where(Session.updated_at >= active_cut, Session.step != "START"))
     mismatches = await db.scalar(select(func.count(NameMismatchLog.id)))
@@ -259,6 +266,7 @@ async def overview(db: AsyncSession = Depends(get_db)):
         "health": health,
         "counts": {"customers": customers or 0, "orders": orders or 0, "distinct_so": distinct_so or 0, "active_sessions": active_sessions or 0,
                    "mismatches": mismatches or 0, "queued": queued or 0, "failed_queue": failed_q or 0},
+        "orders_by_source": orders_by_source,
         "messages_per_day": list(per_day.values()),
         "outcomes": [{"outcome": o, "count": n} for o, n in outcomes],
         "last_runs": last_runs,

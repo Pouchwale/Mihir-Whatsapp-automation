@@ -35,6 +35,8 @@ class Preview:
     row_filter: dict = field(default_factory=dict)
     # per column: the different parts found and how many rows hold each (for the filter tick boxes)
     column_choices: dict = field(default_factory=dict)
+    # per source URL: rows fetched, left out by the filter, skipped, kept (see by_source)
+    sources: list[dict] = field(default_factory=list)
     error: str | None = None
     at: str = ""
 
@@ -53,6 +55,38 @@ def _missing_text(missing: list[str], s) -> str:
 def _filter(raw_rows: list[dict], s) -> row_filter.Filtered:
     return row_filter.apply(raw_rows, s.orders_filter_column, s.orders_filter_values, s.orders_filter_mode,
                             keep_blank=s.orders_filter_blank == "keep")
+
+
+def by_source(fr, flt, mr, fallback: str = "") -> tuple[list[dict], list[str]]:
+    """Where every row came from and what became of it: per source URL, how many rows were fetched,
+    how many the row filter left out, how many were skipped (and why) and how many were kept - plus,
+    for each kept row, its source's name.
+
+    Rows from several URLs follow one another in the fetched table, and the filter and the column
+    matching keep the rows they keep in order, so each kept row is traced back by its position."""
+    srcs = list(fr.sources or []) or [{"name": fallback or "orders", "url": "", "rows": len(fr.raw_rows)}]
+    owner: list[int] = []
+    for i, src in enumerate(srcs):
+        owner += [i] * int(src.get("rows") or 0)
+    owner += [len(srcs) - 1] * (len(fr.raw_rows) - len(owner))  # never short, whatever a source said
+    pos = {id(r): i for i, r in enumerate(fr.raw_rows)}
+    after_filter = [owner[pos[id(r)]] for r in flt.rows]
+    kept_from = [after_filter[k] for k in mr.kept_index] if mr.kept_index or not mr.rows else after_filter[:len(mr.rows)]
+    out = [{"name": s.get("name") or "", "url": s.get("url") or "", "fetched": 0, "left_out": 0, "skipped": 0,
+            "kept": 0, "so": 0} for s in srcs]
+    for i in owner[:len(fr.raw_rows)]:
+        out[i]["fetched"] += 1
+    for i in after_filter:
+        out[i]["skipped"] += 1  # passed the filter; the kept ones are taken off below
+    sos: list[set] = [set() for _ in srcs]
+    for k, i in enumerate(kept_from):
+        out[i]["kept"] += 1
+        out[i]["skipped"] -= 1
+        sos[i].add(mr.rows[k].so_no)
+    for i, o in enumerate(out):
+        o["left_out"] = o["fetched"] - o["skipped"] - o["kept"]
+        o["so"] = len(sos[i])
+    return out, [out[i]["name"] for i in kept_from]
 
 
 def _sample(row, s) -> dict:
@@ -80,7 +114,8 @@ async def test_fetch(settings=None) -> Preview:
         p = Preview(ok=not mr.missing and not flt.error, source=fr.description, headers=mr.headers, resolved=mr.resolved,
                     warnings=warnings, missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows),
                     skipped=mr.skipped, skipped_rows=mr.skipped_rows, sample=sample, row_filter=flt.to_dict(),
-                    column_choices=row_filter.choices(fr.raw_rows), at=utcnow().isoformat())
+                    column_choices=row_filter.choices(fr.raw_rows), sources=by_source(fr, flt, mr, src.describe())[0],
+                    at=utcnow().isoformat())
         if mr.missing:
             p.error = _missing_text(mr.missing, s)
         elif flt.error:
@@ -97,7 +132,7 @@ async def run() -> SyncRun:
     async with _lock:
         run_row = SyncRun(kind="orders", started_at=utcnow())
         src = get_source(s)
-        run_row.source = src.describe()
+        run_row.source = src.describe()[:255]
         try:
             fr = await src.fetch()
             flt = _filter(fr.raw_rows, s)
@@ -111,6 +146,8 @@ async def run() -> SyncRun:
             run_row.rejected = mr.skipped
             # which rows, not just how many: the same detail the customer import already keeps
             run_row.rejected_rows = json.dumps(mr.skipped_rows, ensure_ascii=False)
+            per_source, row_source = by_source(fr, flt, mr, src.describe())
+            run_row.sources = json.dumps(per_source, ensure_ascii=False)
             if mr.missing:
                 raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
             if not mr.rows:
@@ -127,8 +164,8 @@ async def run() -> SyncRun:
                                fg_description=r.fg_description, customer_name=r.customer_name,
                                customer_code=r.customer_code, connection_status=r.connection_status,
                                real_status=r.real_status, extra=json.dumps(r.extra, ensure_ascii=False) if r.extra else None,
-                               fetched_at=now)
-                    for r in mr.rows
+                               source_name=name or None, fetched_at=now)
+                    for r, name in zip(mr.rows, row_source)
                 )
                 run_row.ok = True
                 run_row.finished_at = utcnow()

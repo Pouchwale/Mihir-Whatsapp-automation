@@ -40,6 +40,19 @@ def urls(value: str | None) -> list[str]:
     return [u for u in re.split(r"\s+", value or "") if u]
 
 
+def source_name(address: str) -> str:
+    """A short name for one URL: its reportId (bom-pouch-open), else the last part of its path."""
+    try:
+        u = httpx.URL(address)
+    except Exception:  # noqa: BLE001
+        return address[:80]
+    for k in ("reportId", "report", "id", "name"):
+        if u.params.get(k):
+            return u.params[k][:80]
+    tail = [p for p in u.path.split("/") if p]
+    return (tail[-1] if tail else u.host or address)[:80]
+
+
 def clean_key(key: str | None, name: str | None = "") -> str:
     """The key as pasted can carry extras copied from an example: spaces or a line break, quotes, or a
     leading "Bearer " / "X-API-Key:". The server wants only the key itself."""
@@ -57,7 +70,10 @@ class HttpSource:
         self.settings = settings
 
     def describe(self) -> str:
-        return f"http {self.settings.orders_api_method} {self.settings.orders_api_url}"
+        addresses = urls(self.settings.orders_api_url)
+        if len(addresses) > 1:  # several reports: their names, not every full URL (a run keeps 255 characters)
+            return f"http {self.settings.orders_api_method} {len(addresses)} URLs: " + ", ".join(source_name(a) for a in addresses)
+        return f"http {self.settings.orders_api_method} {addresses[0] if addresses else ''}"
 
     def _key(self) -> str:
         return clean_key(self.settings.orders_api_key, self.settings.orders_api_key_name)
@@ -174,12 +190,15 @@ class HttpSource:
     async def fetch(self) -> FetchResult:
         addresses = urls(self.settings.orders_api_url)
         if len(addresses) <= 1:
-            rows, body, fmt = await self._read(addresses[0] if addresses else "")
-            return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)", raw=body, suffix=fmt)
+            address = addresses[0] if addresses else ""
+            rows, body, fmt = await self._read(address)
+            return FetchResult(rows, f"{self.describe()} ({fmt}, {len(body)} bytes)", raw=body, suffix=fmt,
+                               sources=[{"name": source_name(address), "url": address, "rows": len(rows)}])
         # Several reports: one table. A failing report fails the whole load, so the last good orders
         # stay in place rather than half of them vanishing.
         rows: list[dict] = []
         parts: list[str] = []
+        sources: list[dict] = []
         size = 0
         for n, address in enumerate(addresses, 1):
             try:
@@ -187,8 +206,9 @@ class HttpSource:
             except Exception as e:  # noqa: BLE001
                 raise RuntimeError(f"URL {n} of {len(addresses)}: {e}") from e
             rows.extend(got)
+            sources.append({"name": source_name(address), "url": address, "rows": len(got)})
             size += len(body)
             parts.append(f"{len(got)} rows")
         raw = json.dumps({"rows": rows}, default=str).encode("utf-8")
         desc = f"http {self.settings.orders_api_method} {len(addresses)} URLs ({' + '.join(parts)}, {size} bytes)"
-        return FetchResult(rows, desc, raw=raw, suffix="json")
+        return FetchResult(rows, desc, raw=raw, suffix="json", sources=sources)

@@ -404,6 +404,7 @@ export interface Overview {
   messages_per_day: { date: string; in: number; out: number }[];
   outcomes: { outcome: string; count: number }[];
   last_runs: { customers: SyncRun | null; orders: SyncRun | null };
+  orders_by_source?: { name: string; test: boolean; rows: number; so: number }[];
   jobs: { id: string; next_run: string | null; trigger: string }[];
   alerts: { title: string; detail: string; level: string; at: string }[];
   config: Record<string, string | number | boolean>;
@@ -425,7 +426,10 @@ export interface Mismatch { id: number; phone: string; excel_name: string; api_n
 export interface SyncRun {
   id: number; kind: string; source: string | null; started_at: string; finished_at: string | null; ok: boolean; total_rows: number;
   accepted: number; rejected: number; rejected_rows: Record<string, string | number | null>[]; raw_headers: string[]; warnings: string[]; error: string | null;
+  sources?: SourceCount[];
 }
+/** One source URL in an order refresh: rows fetched, left out by the row filter, skipped, kept. */
+export interface SourceCount { name: string; url: string; fetched: number; left_out: number; skipped: number; kept: number; so: number }
 export interface Preview {
   ok: boolean; source: string; headers: string[]; resolved: Record<string, string>; warnings: string[]; missing: string[];
   total_raw: number; mapped: number; sample: Record<string, string | null>[]; error: string | null; at: string;

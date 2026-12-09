@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, type ConversationRow, type HandoverInfo, type InsightFilters } from "../api";
+import { api, type Overview as OverviewData, type ConversationRow, type HandoverInfo, type InsightFilters } from "../api";
 import { AssignBox, ChatPanel, Who } from "../conversation";
 import { Badge, Empty, ErrorBox, OUTCOME_TONE, Stat, ago, fmt, usePoll } from "../ui";
 
@@ -27,6 +27,7 @@ export default function Overview() {
   const [assign, setAssign] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [showOrders, setShowOrders] = useState(false);
 
   /** Any change to a filter starts the list again from the top - page 3 of the old filter is nobody's answer. */
   const set = (patch: InsightFilters) => setFilters((f) => ({ ...f, offset: 0, ...patch }));
@@ -126,8 +127,12 @@ export default function Overview() {
         <Pick label="Sent a voice note" value={t.voice} sub="in this range" />
         <Stat label="Active sessions" value={c.active_sessions} sub={`within ${ins.data.session_timeout_min} min`} />
         <Stat label="Customers on file" value={c.customers} sub={`sync ${ago(h.last_customer_sync)}`} />
-        <Stat label="Orders cached" value={c.orders} sub={`${c.distinct_so} SO · ${ago(h.orders_fetched_at)}`} tone={h.orders_stale ? "amber" : undefined} />
+        <button type="button" onClick={() => setShowOrders(true)} title="See which source each order came from"
+          className="text-left rounded-xl transition hover:ring-2 hover:ring-slate-200">
+          <Stat label="Orders cached" value={c.orders} sub={`${c.distinct_so} SO · ${ago(h.orders_fetched_at)} · by source ›`} tone={h.orders_stale ? "amber" : undefined} />
+        </button>
       </div>
+      {showOrders && <OrdersBySource data={ov.data} onClose={() => setShowOrders(false)} />}
 
       {/* ---- charts ---- */}
       <div className="grid lg:grid-cols-3 gap-4">
@@ -417,6 +422,95 @@ function Line({ label, value, note, tone }: { label: string; value: string; note
       <span className="text-slate-600">{label}</span>
       <Badge tone={tone}>{value}</Badge>
       {note && <span className="ml-auto text-xs text-slate-500">{note}</span>}
+    </div>
+  );
+}
+
+/** "bom-label-sleeve-archived" -> "Label / sleeve - archived": a report id read as words. */
+function sourceLabel(name: string): string {
+  if (!name) return "Earlier refresh (source not recorded)";
+  const words = name.split(/[-_]+/).filter((w) => w && w.toLowerCase() !== "bom");
+  const last = (words[words.length - 1] || "").toLowerCase();
+  const state = ["open", "archived", "closed", "active"].includes(last) ? words.pop() : "";
+  const what = words.map((w, i) => (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join(" / ");
+  return (what || name) + (state ? ` - ${state}` : "");
+}
+
+/** The Orders cached card, opened: what is in the cache by source, and what the last refresh did
+ *  with each source's rows - fetched, left out by the row filter, skipped, kept. */
+function OrdersBySource({ data, onClose }: { data: OverviewData; onClose: () => void }) {
+  const run = data.last_runs.orders;
+  const srcs = run?.sources ?? [];
+  // the cache in the same order as the URLs; test orders and anything older last
+  const at = (n: string) => { const i = srcs.findIndex((s) => s.name === n); return i < 0 ? 999 : i; };
+  const now = [...(data.orders_by_source ?? [])].sort((a, b) => Number(a.test) - Number(b.test) || at(a.name) - at(b.name));
+  const sum = (k: "fetched" | "left_out" | "skipped" | "kept") => srcs.reduce((n, s) => n + s[k], 0);
+  const notes = (run?.warnings ?? []).filter((w) => /rows kept|skipped/.test(w));
+  const cell = "px-2 py-1.5 text-right tabular-nums";
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="card max-w-3xl w-full max-h-[90vh] overflow-auto space-y-4" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="font-display font-black text-2xl">{data.counts.orders} orders cached</div>
+            <div className="text-sm text-slate-600">{data.counts.distinct_so} different SO numbers · the bot answers customers from these rows</div>
+          </div>
+          <button className="btn" onClick={onClose}>Close</button>
+        </div>
+
+        <div>
+          <div className="font-medium mb-1">In the cache now, by source</div>
+          {now.length === 0 ? <Empty>No orders cached yet.</Empty> : (
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-slate-500 border-b"><th className="px-2 py-1.5">Source</th><th className={cell}>Rows</th><th className={cell}>SO numbers</th></tr></thead>
+              <tbody>
+                {now.map((s) => (
+                  <tr key={`${s.test}-${s.name}`} className="border-b border-slate-100">
+                    <td className="px-2 py-1.5"><div className="font-semibold">{s.test ? "Test orders (Test data page)" : sourceLabel(s.name)}</div>
+                      {!s.test && s.name && <div className="text-xs text-slate-500 font-mono">{s.name}</div>}</td>
+                    <td className={cell}>{s.rows}</td><td className={cell}>{s.so}</td>
+                  </tr>
+                ))}
+                <tr className="font-bold"><td className="px-2 py-1.5">Total</td><td className={cell}>{data.counts.orders}</td><td className={cell}>{data.counts.distinct_so}</td></tr>
+              </tbody>
+            </table>
+          )}
+          <div className="text-xs text-slate-500 mt-1">An SO with items in two sources counts once in the total.</div>
+        </div>
+
+        <div>
+          <div className="font-medium mb-1">Last refresh {run ? `· ${fmt(run.started_at)}` : ""} {run && <Badge tone={run.ok ? "green" : "red"}>{run.ok ? "OK" : "FAILED"}</Badge>}</div>
+          {!run ? <Empty>No refresh has run yet.</Empty> : (
+            <>
+              {!run.ok && <ErrorBox msg={`${run.error ?? "failed"} - the cache still holds the last good refresh.`} />}
+              {srcs.length > 0 ? (
+                <table className="w-full text-sm">
+                  <thead><tr className="text-left text-slate-500 border-b">
+                    <th className="px-2 py-1.5">Source</th><th className={cell}>Fetched</th><th className={cell} title="Left out by the row filter on Data sources">Filtered out</th>
+                    <th className={cell} title="Rows with no SO number or no customer">Skipped</th><th className={cell}>Kept</th></tr></thead>
+                  <tbody>
+                    {srcs.map((s) => (
+                      <tr key={s.name + s.url} className="border-b border-slate-100">
+                        <td className="px-2 py-1.5"><div className="font-semibold">{sourceLabel(s.name)}</div>
+                          {s.url && <div className="text-xs text-slate-500 font-mono break-all">{s.url}</div>}</td>
+                        <td className={cell}>{s.fetched}</td><td className={cell}>{s.left_out || "-"}</td><td className={cell}>{s.skipped || "-"}</td>
+                        <td className={`${cell} font-bold`}>{s.kept}</td>
+                      </tr>
+                    ))}
+                    <tr className="font-bold"><td className="px-2 py-1.5">Total</td><td className={cell}>{sum("fetched")}</td><td className={cell}>{sum("left_out")}</td>
+                      <td className={cell}>{sum("skipped")}</td><td className={cell}>{sum("kept")}</td></tr>
+                  </tbody>
+                </table>
+              ) : (
+                <div className="text-sm text-slate-600">{run.total_rows} rows fetched, {run.accepted} kept, {run.rejected} skipped. This refresh ran before sources were
+                  counted one by one - press "Refresh orders now" to see each source.</div>
+              )}
+              {notes.length > 0 && <ul className="text-xs text-slate-600 list-disc pl-5 mt-2 space-y-0.5">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+            </>
+          )}
+        </div>
+        <div className="text-xs text-slate-500">Fetched = rows the URL sent · Filtered out = left out by the row filter (Data sources - Order data) · Skipped = no SO number or no customer, so no customer could ask about it · Kept = in the cache.</div>
+      </div>
     </div>
   );
 }

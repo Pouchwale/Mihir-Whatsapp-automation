@@ -129,3 +129,37 @@ async def test_refresh_keeps_front_rows_and_rows_without_panels(panelled, monkey
     assert run.ok, run.error
     assert await _real_orders() == with_front + blank
     monkeypatch.setattr(s, "orders_filter_blank", "leave_out")
+
+
+def test_every_kept_row_is_traced_to_the_url_it_came_from():
+    from app.adapters.orders_base import FetchResult, map_rows
+    from app.adapters.orders_http import source_name
+    from app.jobs.order_refresh import by_source
+
+    pouch = [{"SO No.": "1", "Customer Name": "A", "Real Status (PPC)": "x", "Panels": "Front"},
+             {"SO No.": "1", "Customer Name": "A", "Real Status (PPC)": "x", "Panels": "Back"},
+             {"SO No.": "2", "Customer Name": "B", "Real Status (PPC)": "x", "Panels": "Front+Back"}]
+    label = [{"SO No.": "3", "Customer Name": "C", "Real Status (PPC)": "x"},
+             {"SO No.": "", "Customer Name": "C", "Real Status (PPC)": "x"},  # no SO: skipped
+             {"SO No.": "4", "Customer Name": "D", "Real Status (PPC)": "x"}]
+    url = "https://x.example/api/data?reportId="
+    fr = FetchResult(pouch + label, "test", sources=[{"name": source_name(url + "bom-pouch-open"), "url": url, "rows": 3},
+                                                    {"name": source_name(url + "bom-label-sleeve-open"), "url": url, "rows": 3}])
+    flt = row_filter.apply(fr.raw_rows, "Panels", "Front", keep_blank=True)
+    mr = map_rows(flt.rows, {"so_no": "SO No.", "customer_name": "Customer Name", "real_status": "Real Status (PPC)"})
+    per, names = by_source(fr, flt, mr)
+    assert per[0] == {"name": "bom-pouch-open", "url": url, "fetched": 3, "left_out": 1, "skipped": 0, "kept": 2, "so": 2}
+    assert per[1] == {"name": "bom-label-sleeve-open", "url": url, "fetched": 3, "left_out": 0, "skipped": 1, "kept": 2, "so": 2}
+    assert names == ["bom-pouch-open", "bom-pouch-open", "bom-label-sleeve-open", "bom-label-sleeve-open"]
+    assert [r.so_no for r in mr.rows] == ["1", "2", "3", "4"]
+
+
+def test_a_source_with_one_origin_is_one_line():
+    from app.adapters.orders_base import FetchResult, map_rows
+    from app.jobs.order_refresh import by_source
+    rows = [{"SO No.": "1", "Customer Name": "A", "Real Status (PPC)": "x"}]
+    fr = FetchResult(rows, "file orders.xlsx")
+    flt = row_filter.apply(rows, "", "")
+    mr = map_rows(flt.rows, {"so_no": "SO No.", "customer_name": "Customer Name", "real_status": "Real Status (PPC)"})
+    per, names = by_source(fr, flt, mr, "file orders.xlsx")
+    assert per[0]["name"] == "file orders.xlsx" and per[0]["kept"] == 1 and names == ["file orders.xlsx"]
