@@ -351,8 +351,10 @@ function OrdersConnection() {
 
         {source === "http" && (
           <div className="space-y-3">
-            <Row label="Endpoint URL" hint="The address that returns the whole BOM PPC table.">
-              <Text value={f.str("orders_api_url", "")} onChange={(v) => f.set("orders_api_url", v)} placeholder="https://ppc.yourcompany.com/api/orders" error={f.errors.orders_api_url} />
+            <Row label="Endpoint URL" hint="The address that returns the BOM PPC table. Several reports? One URL per line (e.g. pouches, then labels & sleeves) - their rows are joined into one table.">
+              <textarea className="input w-full font-mono text-xs" rows={3} value={f.str("orders_api_url", "")} onChange={(e) => f.set("orders_api_url", e.target.value)}
+                placeholder={"https://ppc.yourcompany.com/api/data?reportId=bom-pouch-open\nhttps://ppc.yourcompany.com/api/data?reportId=bom-label-sleeve-open"} spellCheck={false} />
+              {f.errors.orders_api_url && <div className="text-xs text-red-600 mt-1">{f.errors.orders_api_url}</div>}
             </Row>
             <div className="grid sm:grid-cols-2 gap-3">
               <Row label="Request type"><Choice value={f.str("orders_api_method", "GET")} choices={f.field("orders_api_method")?.choices ?? []} onChange={(v) => f.set("orders_api_method", v)} /></Row>

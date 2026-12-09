@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from app.adapters.orders_http import HttpSource, clean_key
+from app.adapters.orders_http import HttpSource, clean_key, urls
 
 
 @pytest.mark.parametrize("pasted", [
@@ -60,3 +60,31 @@ async def test_a_plain_answer_is_left_alone():
     respx.get("https://ppc.example/api/data").mock(return_value=httpx.Response(200, json=[{"a": 1}]))
     body, _ = await HttpSource(_settings("https://ppc.example/api/data"))._download_all()
     assert body == b'[{"a":1}]' or body.replace(b" ", b"") == b'[{"a":1}]'
+
+
+@respx.mock
+async def test_several_reports_are_read_and_joined_into_one_table():
+    """Pouches have Panels; labels and sleeves come from another report without that column."""
+    def report(request):
+        rid = request.url.params["reportId"]
+        if rid == "bom-pouch-open":
+            rows = [{"SO No.": "1", "Panels": "Front"}, {"SO No.": "2", "Panels": "Back"}]
+        else:
+            rows = [{"SO No.": "3", "FG Item Code": "FGLA16651"}]
+        return httpx.Response(200, json={"rows": rows, "nextOffset": None})
+    respx.get(url__startswith="https://ppc.example/api/data").mock(side_effect=report)
+    s = _settings("https://ppc.example/api/data?reportId=bom-pouch-open\n"
+                  "  https://ppc.example/api/data?reportId=bom-label-sleeve-open \n")
+    s.orders_format, s.orders_sheet = "auto", ""
+    s.orders_column_map, s.orders_custom_columns = {}, []
+    got = await HttpSource(s).fetch()
+    assert [r["SO No."] for r in got.raw_rows] == ["1", "2", "3"]
+    assert "2 URLs" in got.description
+
+    from app.services import row_filter
+    kept = row_filter.apply(got.raw_rows, "Panels", "Front", keep_blank=True)
+    assert [r["SO No."] for r in kept.rows] == ["1", "3"]  # the Front pouch and the label
+
+
+def test_one_url_per_line():
+    assert urls(" a\nb  c ") == ["a", "b", "c"] and urls("") == []

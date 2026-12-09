@@ -35,7 +35,7 @@ def wanted_list(values) -> list[str]:
 
 def _header(rows: list[dict], column: str) -> str | None:
     want = column.strip().lower()
-    for r in rows[:50]:
+    for r in rows:  # every row: joined reports can have the column only in some of them
         for k in r:
             if str(k).strip().lower() == want:
                 return k
@@ -113,7 +113,7 @@ def choices(rows: list[dict]) -> dict[str, dict]:
         return {}
     out: dict[str, dict] = {}
     headers: list[str] = []
-    for r in rows[:50]:
+    for r in rows:
         for k in r:
             if k not in headers:
                 headers.append(k)
