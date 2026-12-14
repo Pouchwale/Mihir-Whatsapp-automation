@@ -325,3 +325,32 @@ async def test_only_the_picked_customers_get_updates(auto, monkeypatch):
     rows = {u.so_no: u for u in await updates()}
     assert rows["45240"].status == "sent"
     assert rows["45231"].status == "no_number" and "picked" in rows["45231"].detail
+
+
+async def test_never_send_wins_over_everyone_and_over_picked(auto, monkeypatch):
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "audience": "everyone", "blocked": ["not a number"]}, "t")
+    assert "blocked" in errors
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "audience": "everyone", "blocked": [MEHTA[2:]]}, "t")
+    assert not errors and cfg["blocked"] == [MEHTA]
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"},        # Shree: still gets it
+                        ("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}},   # Mehta: never send
+                       monkeypatch)
+    assert templates_to(MEHTA) == [] and [p["params"]["4"] for p in templates_to(SHREE)] == ["Packed"]
+    rows = {u.so_no: u for u in await updates()}
+    assert rows["45240"].status == "no_number" and "Never send" in rows["45240"].detail
+    # ticked under "only the customers I pick" as well: never send still wins
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "audience": "selected", "customers": [MEHTA]}, "t")
+    assert not errors
+    wati.outbox.clear()
+    await refresh_with({("45240", "FG-2001"): {"Real Status (PPC)": "Delivered"}}, monkeypatch)
+    assert templates_to(MEHTA) == []
+
+
+async def test_taking_a_customer_off_never_send_lets_updates_through_again(auto, monkeypatch):
+    await auto_updates.save({**auto_updates.config(), "audience": "everyone", "blocked": [MEHTA]}, "t")
+    cfg, errors = await auto_updates.save({**auto_updates.config(), "blocked": []}, "t")
+    assert not errors and cfg["blocked"] == []
+    wati.outbox.clear()
+    await refresh_with({("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}}, monkeypatch)
+    assert [p["params"]["4"] for p in templates_to(MEHTA)] == ["Dispatched"]

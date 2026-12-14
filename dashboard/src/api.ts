@@ -479,6 +479,7 @@ export interface AutoUpdateConfig {
   enabled: boolean; watch: string[]; new_lines: boolean; template: string; language: string;
   params: Record<string, string>; audience: "test" | "selected" | "everyone"; max_batch: number;
   mode: "auto" | "manual" | "daily"; daily_time: string; customers: string[];
+  blocked: string[];
 }
 export interface AutoUpdateItem {
   id: number; at: string | null; source: string; so_no: string; po_no: string; fg_item_code: string; customer_name: string;

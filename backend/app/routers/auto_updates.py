@@ -33,6 +33,7 @@ class SettingsIn(BaseModel):
     mode: str = "auto"
     daily_time: str = "18:00"
     customers: list[str] = []
+    blocked: list[str] = []  # "never send": wins over every audience
 
 
 class IdsIn(BaseModel):

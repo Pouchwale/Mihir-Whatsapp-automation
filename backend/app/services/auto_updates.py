@@ -45,7 +45,7 @@ MODES = ("auto", "manual", "daily")  # when updates go out: at once, when a pers
 IST = timedelta(hours=5, minutes=30)  # the daily time is India time; everything stored is UTC
 DEFAULTS: dict = {"enabled": False, "watch": ["real_status"], "new_lines": False, "template": "", "language": "",
                   "params": {}, "audience": "test", "max_batch": 50, "mode": "auto", "daily_time": "18:00",
-                  "customers": []}
+                  "customers": [], "blocked": []}
 NOT_WATCHABLE = {"so_no", "po_no", "fg_item_code"}  # these say WHICH line it is; a new value is a new line
 _cfg: dict = dict(DEFAULTS)
 
@@ -88,17 +88,21 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         errors["audience"] = "Choose test numbers only, the customers you pick, or everyone."
     from ..utils.phone import normalize_phone
 
-    picked, bad_numbers = [], []
-    for raw in (new.get("customers") or []) if isinstance(new.get("customers"), list) else []:
-        pr = normalize_phone(raw)
-        if pr.ok and pr.phone not in picked:
-            picked.append(pr.phone)
-        elif not pr.ok:
-            bad_numbers.append(str(raw))
-    new["customers"] = picked
-    if bad_numbers:
-        errors["customers"] = "Not a WhatsApp number: " + ", ".join(bad_numbers[:5])
-    elif new.get("audience") == "selected" and not picked:
+    def numbers(field: str) -> list[str]:
+        good, bad_numbers = [], []
+        for raw in (new.get(field) or []) if isinstance(new.get(field), list) else []:
+            pr = normalize_phone(raw)
+            if pr.ok and pr.phone not in good:
+                good.append(pr.phone)
+            elif not pr.ok:
+                bad_numbers.append(str(raw))
+        if bad_numbers:
+            errors[field] = "Not a WhatsApp number: " + ", ".join(bad_numbers[:5])
+        return good
+
+    picked = new["customers"] = numbers("customers")
+    new["blocked"] = numbers("blocked")
+    if "customers" not in errors and new.get("audience") == "selected" and not picked:
         errors["customers"] = "Tick at least one customer."
     if new.get("mode") not in MODES:
         errors["mode"] = "Choose automatic, manual or once a day."
@@ -145,7 +149,8 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         log.warning("auto_updates_reschedule_failed", error=str(e))
     await activity.record("settings", "auto_updates_saved", target=new["template"] or "-",
                           detail={**{k: new[k] for k in ("enabled", "watch", "new_lines", "audience", "max_batch",
-                                                         "mode", "daily_time")}, "customers": len(new["customers"])})
+                                                         "mode", "daily_time")}, "customers": len(new["customers"]),
+                                  "never_send": len(new["blocked"])})
     return config(), {}
 
 
@@ -373,7 +378,14 @@ async def run_daily_job() -> None:
         await alerts.notify("The daily order-update send failed", f"{type(e).__name__}: {e}", topic="order_updates")
 
 
+def blocked(phone: str) -> bool:
+    """On the "never send" list: no auto-update, whoever the updates go to."""
+    return phone in (_cfg.get("blocked") or [])
+
+
 def _may_get(c: Customer) -> bool:
+    if blocked(c.phone_e164):
+        return False
     if _cfg["audience"] == "everyone":
         return True
     if _cfg["audience"] == "selected":
@@ -419,6 +431,8 @@ async def send(ids: list[int], by: str) -> int | None:
             if not allowed:
                 u.status = "no_number"
                 u.detail = ("No customer number on the customer list for this order." if not owners else
+                            f"{len(owners)} number(s) own this order, and all are on the \"Never send\" list "
+                            "(Auto updates -> Who gets them)." if all(blocked(c.phone_e164) for c in owners) else
                             (f"{len(owners)} number(s) own this order, but none of them is one of the customers "
                              "picked under Auto updates -> Who gets them.") if _cfg["audience"] == "selected" else
                             f"{len(owners)} number(s) own this order, but auto updates go to test numbers only "

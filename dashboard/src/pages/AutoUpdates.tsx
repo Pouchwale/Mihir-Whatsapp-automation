@@ -218,6 +218,17 @@ export default function AutoUpdates() {
               {cfg.audience === "selected" && (
                 <CustomerPicker value={cfg.customers} onChange={(customers) => set({ customers })} error={errors.customers} />
               )}
+              <details className="mt-3" open={(cfg.blocked ?? []).length > 0}>
+                <summary className="text-sm font-semibold cursor-pointer">
+                  Never send to ({(cfg.blocked ?? []).length})
+                </summary>
+                <p className="text-xs text-slate-500 mt-1">
+                  Customers ticked here never get an auto-update, whichever option is chosen above, Everyone included.
+                  Takes effect for updates still waiting too. Messages already sent cannot be taken back.
+                </p>
+                <CustomerPicker title="Never send to" value={cfg.blocked ?? []} onChange={(blocked) => set({ blocked })}
+                  error={errors.blocked} />
+              </details>
             </div>
 
             <div>
@@ -261,7 +272,9 @@ export default function AutoUpdates() {
 }
 
 /** Tick the customers who get auto-updates. Searchable; the ticked ones stay listed first. */
-function CustomerPicker({ value, onChange, error }: { value: string[]; onChange: (v: string[]) => void; error?: string }) {
+function CustomerPicker({ value, onChange, error, title = "Customers" }: {
+  value: string[]; onChange: (v: string[]) => void; error?: string; title?: string;
+}) {
   const list = usePoll(() => api.waRecipients(), 0);
   const [find, setFind] = useState("");
   const all = list.data ?? [];
@@ -276,7 +289,7 @@ function CustomerPicker({ value, onChange, error }: { value: string[]; onChange:
   return (
     <div className="mt-2 space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-extrabold uppercase tracking-[0.04em]">Customers ({value.length} ticked)</span>
+        <span className="text-xs font-extrabold uppercase tracking-[0.04em]">{title} ({value.length} ticked)</span>
         {value.length > 0 && <button className="text-xs underline" onClick={() => onChange([])}>Clear</button>}
       </div>
       <input className={`input w-full !h-9 ${error ? "border-rose-400" : ""}`} placeholder="Find by name, code or number…"
