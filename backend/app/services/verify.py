@@ -114,7 +114,10 @@ async def lookup_orders(
     po_no: str | None = None,
     *,
     listed_only: bool = False,
+    all_sos: bool = False,
 ) -> Lookup:
+    """`all_sos`: a PO that covers several orders keeps the rows of every one of them (newest SO
+    first), so the caller can ask which; otherwise only its newest order's rows."""
     if not so_no and not po_no:
         return Lookup("not_found")
     if listed_only and so_no and not was_listed(customer, so_no):
@@ -152,11 +155,15 @@ async def lookup_orders(
         await db.flush()
         return Lookup("mismatch", rows=[], so_no=rows[0].so_no)
 
-    if listed_only and not so_no and not was_listed(customer, kept[0].so_no):
-        return Lookup("not_found")  # found by PO number, but that SO is not on their rows either
-    resolved_so = kept[0].so_no
-    # PO may map to several SOs; keep the rows of the first SO deterministically
     if not so_no:
+        # a PO can cover several orders: newest SO first, and only the ones on their rows
+        kept.sort(key=lambda r: (0, -int(r.so_no)) if (r.so_no or "").isdigit() else (1, r.so_no or ""))
+        if listed_only:
+            kept = [r for r in kept if was_listed(customer, r.so_no)]
+            if not kept:
+                return Lookup("not_found")  # found by PO number, but that SO is not on their rows either
+    resolved_so = kept[0].so_no
+    if not so_no and not all_sos:
         kept = [r for r in kept if r.so_no == resolved_so]
     return Lookup("ok", rows=kept, so_no=resolved_so)
 

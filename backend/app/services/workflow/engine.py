@@ -206,8 +206,8 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
         # WhatsApp shows 10 rows, and the list says "Not listed? Type your SO number": a typed number
         # is checked against all of this customer's orders, not only the rows that fitted.
         picked = await _typed_pick(node, state, typed, lookup)
-        if isinstance(picked, list):  # an item code that is on several of their orders
-            return await _which_order(graph, node, state, picked, fetch, live, data)
+        if isinstance(picked, tuple):  # an item code or PO that is on several of their orders
+            return await _which_order(graph, node, state, *picked, fetch=fetch, live=live, data=data)
         typed_row = picked
         if typed_row is not None:
             port, value, ok = "next", typed_row.pop("value"), True
@@ -224,6 +224,10 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
         if picked:
             port, value, ok, understood_by_ai = option_port(picked), picked, True, True
 
+    if ok and typed_row is None and kind == "data_list" and _typed_code_for(node, state, typed):
+        got = state.data.get(str((node.get("input") or {}).get("from") or "")) or {}
+        if got.get("group") != "line" and _item_in(typed):
+            state.vars[TYPED_ITEM] = _item_in(typed)  # "SO 34366 FGLA17310": the order, then that item
     row: dict[str, str] | None = typed_row
     if ok and port == "next" and kind == "data_list" and typed_row is None:
         row, value, ok = await _picked(node, state, value, lookup)
@@ -1182,41 +1186,71 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     return row, title, True
 
 
-async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[str, str] | list[dict] | None:
+async def _typed_pick(node: dict, state: RunState, typed: str, lookup):
     """A number the customer typed for a list of their own orders, when it is not one of the rows
-    shown: the row it names, checked in their data (never another company's), or None. An item code
-    that is on several of their orders gives one row per order instead, to ask which one."""
+    shown: the row it names, checked in their data (never another company's), or None.
+
+    The same item code (a reorder) or PO can be on several orders. Then nothing is picked for them:
+    the answer is (rows, code, item) - one row per order, to ask which one they mean. Every status
+    shown afterwards is that one order's, never a mix of them."""
     spec = node.get("input") or {}
     got = state.data.get(str(spec.get("from") or "")) or {}
     if lookup is None or not _typed_code_for(node, state, typed):
         return None
+    typed = typed[:60]
     line = got.get("group") == "line"
-    shown_sos = list(dict.fromkeys(str(r.get("so_no") or "") for r in got.get("rows") or [] if isinstance(r, dict)))
-    # a list of one order's items takes an item code; a list of orders an SO, PO or item code
-    for source in ("fg",) if line else ("so", "po", "fg"):
-        rule = {"type": "lookup", "source": source}
-        if line and len(shown_sos) == 1:
+    shown = [r for r in got.get("rows") or [] if isinstance(r, dict)]
+    shown_sos = list(dict.fromkeys(str(r.get("so_no") or "") for r in shown))
+    if line:  # a list of items: an item code, inside the order(s) listed
+        rule = {"type": "lookup", "source": "fg"}
+        if len(shown_sos) > 1:
+            # items of several orders: the shown rows with this code say which order(s)
+            fresh = await lookup(rule, typed)
+            code = norm_trigger(str((fresh or {}).get("value") or ""))
+            same = [r for r in shown if code and norm_trigger(str(r.get("fg_item_code") or "")) == code]
+            if len(same) > 1:
+                return [dict(r) for r in same], str(fresh.get("value")), ""
+            if len(same) == 1:
+                rule["so"] = str(same[0].get("so_no") or "")
+        elif shown_sos:
             rule["so"] = shown_sos[0]  # the items of this order only
-        fresh = await lookup(rule, typed[:60])
+        fresh = await lookup(rule, typed)
+        if fresh is None:
+            return None
+        fresh = {str(k): str(v) for k, v in fresh.items()}
+        if fresh.get("so", "") not in shown_sos or "," in fresh.get("sos", ""):
+            return None  # an item of another order, or not one order's: ask again
+        return _typed_row(spec, fresh, typed)
+
+    # a list of orders: an SO, a PO or an item code
+    for source in ("so", "po", "fg"):
+        rule = {"type": "lookup", "source": source}
+        fresh = await lookup(rule, typed)
         if fresh is None:
             continue
         fresh = {str(k): str(v) for k, v in fresh.items()}
-        if line and fresh.get("so", "") not in shown_sos:
-            return None  # an item of another order, not of the one whose items are listed
+        item = _item_in(typed) if source != "fg" else (fresh.get("items", "") if "," not in fresh.get("items", ",") else "")
         sos = [s.strip() for s in fresh.get("sos", "").split(",") if s.strip()]
-        if source == "fg" and not line and len(sos) > 1:
+        if source in ("po", "fg") and len(sos) > 1:
             rows = []
             for so in sos[:menus.LIST_ROWS_MAX]:
-                one = await lookup({**rule, "so": so}, typed[:60])
+                one = await lookup({**rule, "so": so}, typed)
                 if one is not None:
                     rows.append(_typed_row(spec, {str(k): str(v) for k, v in one.items()}, typed))
             if len(rows) > 1:
-                return rows
-            fresh = {str(k): str(v) for k, v in (await lookup({**rule, "so": sos[0]}, typed[:60]) or fresh).items()}
-        if source == "fg" and not line and "," not in fresh.get("items", ","):
-            state.vars[TYPED_ITEM] = fresh["items"]  # the item list that follows answers itself
+                return rows, str(fresh.get("value") or typed), item
+            if rows:
+                fresh = {k: v for k, v in rows[0].items() if k != "value"}
+        if item:
+            state.vars[TYPED_ITEM] = item  # the item list that follows answers itself
         return _typed_row(spec, fresh, typed)
     return None
+
+
+def _item_in(typed: str) -> str:
+    """The item code in "SO 34366 FGLA17310", typed with its order."""
+    from ..intent import regex_parse  # here: the engine is imported by the intent tests' fixtures
+    return regex_parse(typed, use_labels=False).fg_code or ""
 
 
 def _typed_row(spec: dict, fresh: dict[str, str], typed: str) -> dict[str, str]:
@@ -1238,12 +1272,12 @@ WHICH_ORDER = {"en": "*{code}* is in {n} of your orders.",
                "gu": "*{code}* તમારા {n} ઓર્ડરમાં છે."}
 
 
-async def _which_order(graph: Graph, node: dict, state: RunState, rows: list[dict], fetch, live, data) -> Turn:
-    """The same question again, listing only the orders that have the typed item. Picking one then
-    answers the item list that follows with that item."""
+async def _which_order(graph: Graph, node: dict, state: RunState, rows: list[dict], code: str, item: str, *,
+                       fetch, live, data) -> Turn:
+    """The same question again, listing only the orders that have what they typed. Picking one then
+    answers the item list that follows with that item, if they typed one."""
     spec = node.get("input") or {}
     key = str(spec.get("from") or "")
-    code = str(rows[0].get("fg_item_code") or "")
     for r in rows:
         r.pop("value", None)
     state.data[key] = {**(state.data.get(key) or {}), "rows": _keep_rows(rows), "total": len(rows)}
@@ -1252,7 +1286,8 @@ async def _which_order(graph: Graph, node: dict, state: RunState, rows: list[dic
     if live is not None:
         await live.emit(lead)
     turn = await _run(graph, state, fetch=fetch, live=live, data=data)
-    state.vars[TYPED_ITEM] = code  # popped by the question just asked; kept for the item list
+    if item:
+        state.vars[TYPED_ITEM] = item  # popped by the question just asked; kept for the item list
     return replace(turn, messages=[lead] + turn.messages)
 
 

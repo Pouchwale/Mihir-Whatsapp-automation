@@ -141,3 +141,92 @@ async def test_an_item_on_one_order_still_goes_straight_to_it(main, reordered): 
     await _to_order_list(MEHTA)
     got = _said(await send(MEHTA, "FG-2002"))
     assert "SO 45240 · FG-2002" in got and "your orders" not in got
+
+
+# ---- the same item (or PO) on several orders: every status shown is one order's, never a mix ----
+@pytest.fixture
+async def nivea():
+    """FGLA17310 is on SO 34366 and, reordered, on SO 34568; PO-7781 covers both orders."""
+    n = CUSTOMER_NAME[MEHTA]
+    async with session_scope() as db:
+        db.add_all([
+            OrderCache(so_no="34366", fg_item_code="FGLA17310", fg_description="Cocoa Butter 75ml Front", po_no="PO-7781",
+                       customer_name=n, real_status="Lamination|2026-12-10T05:00:00Z", is_test=True),
+            OrderCache(so_no="34366", fg_item_code="FGLA17311", fg_description="Cocoa Butter 75ml Back", po_no="PO-7781",
+                       customer_name=n, real_status="Printing|2026-12-11T05:00:00Z", is_test=True),
+            OrderCache(so_no="34568", fg_item_code="FGLA17310", fg_description="Cocoa Butter 75ml Front", po_no="PO-7781",
+                       customer_name=n, real_status="Slitting|2026-12-12T05:00:00Z", is_test=True),
+        ])
+    yield
+    async with session_scope() as db:
+        await db.execute(delete(OrderCache).where(OrderCache.fg_item_code.like("FGLA%")))
+
+
+def _only_34366(got: str) -> None:
+    assert "SO 34366 · FGLA17310" in got and "Lamination" in got, got
+    assert "34568" not in got and "Slitting" not in got, got
+
+
+async def test_picking_the_item_in_34366_shows_34366_only(main, nivea):  # noqa: F811
+    await _to_order_list(MEHTA)
+    await tap(MEHTA, "34366")
+    _only_34366(_said(await tap(MEHTA, "FGLA17310")))
+    await _to_order_list(MEHTA)
+    await tap(MEHTA, "34366")
+    _only_34366(_said(await send(MEHTA, "fgla17310")))          # typed at the item list
+
+
+async def test_the_order_and_item_typed_together_go_straight_to_it(main, nivea):  # noqa: F811
+    for typed in ("SO 34366 FGLA17310", "34366 fgla17310"):
+        await _to_order_list(MEHTA)
+        _only_34366(_said(await send(MEHTA, typed)))
+
+
+async def test_the_shared_item_typed_asks_which_order(main, nivea):  # noqa: F811
+    await _to_order_list(MEHTA)
+    ask = await send(MEHTA, "FGLA17310")
+    assert ask.replies[0] == "*FGLA17310* is in 2 of your orders." and titles(ask) == ["34568", "34366"]
+    _only_34366(_said(await tap(MEHTA, "34366")))
+
+
+async def test_a_po_on_two_orders_asks_which_order(main, nivea):  # noqa: F811
+    await _to_order_list(MEHTA)
+    ask = await send(MEHTA, "PO-7781")
+    assert ask.replies[0] == "*PO-7781* is in 2 of your orders." and titles(ask) == ["34568", "34366"]
+    got = _said(await tap(MEHTA, "34366"))
+    assert "Which item in SO 34366?" in got and "34568" not in got
+
+
+async def test_an_item_list_over_several_orders_asks_which_for_a_shared_code():
+    """An owner's own workflow listing every order line: a code on two of those lines is not mixed."""
+    from app.services.workflow import engine, schema
+    from tests.test_workflow_data import stub_rows
+    rows = [{"so_no": "34366", "fg_item_code": "FGLA17310", "real_status": "Lamination", "po_no": "", "customer_name": "T"},
+            {"so_no": "34568", "fg_item_code": "FGLA17310", "real_status": "Slitting", "po_no": "", "customer_name": "T"},
+            {"so_no": "34600", "fg_item_code": "FGZ-1", "real_status": "Printing", "po_no": "", "customer_name": "T"}]
+    graph = schema.parse({
+        "schema": 1, "title": "Lines", "start": "find",
+        "nodes": [{"id": "find", "type": "data", "source": "orders", "find": "all", "group": "line", "sort": "newest",
+                   "limit": 10, "store": "lines"},
+                  {"id": "pick", "type": "question", "store": "line", "text": {"en": "Which line?"},
+                   "input": {"kind": "data_list", "from": "lines", "title_field": "fg_item_code", "display": "global"}},
+                  {"id": "show", "type": "end", "text": {"en": "SO {line_so_no}: {line_status}"}},
+                  {"id": "none", "type": "end", "text": {"en": "None."}}],
+        "edges": [{"id": "a", "from": "find", "port": "found", "to": "pick"},
+                  {"id": "b", "from": "find", "port": "none", "to": "none"},
+                  {"id": "c", "from": "pick", "port": "next", "to": "show"}]})
+
+    async def look(rule, value):
+        hit = [r for r in rows if r["fg_item_code"] == value.upper() and (not rule.get("so") or r["so_no"] == rule["so"])]
+        if not hit:
+            return None
+        return {"value": hit[0]["fg_item_code"], "status": hit[0]["real_status"], "so": hit[0]["so_no"], "po": "",
+                "items": hit[0]["fg_item_code"], "sos": ", ".join(r["so_no"] for r in hit)}
+    first = await engine.start(graph, data=stub_rows(rows))
+    ask = await engine.advance(graph, first.state, "fgla17310", data=stub_rows(rows), lookup=look)
+    assert ask.messages[0].text == "*FGLA17310* is in 2 of your orders."
+    two = [i.title for i in ask.messages[-1].options.items]
+    assert len(two) == 2 and all("FGLA17310" in t for t in two), two
+    pick = next(t for t in two if "34366" in t)
+    done = await engine.advance(graph, ask.state, pick, data=stub_rows(rows), lookup=look)
+    assert [m.text for m in done.messages] == ["SO 34366: Lamination"]

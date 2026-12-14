@@ -46,11 +46,16 @@ async def find(db, phone: str, source: str, value: str, so: str = "") -> dict[st
 
     if source in ("so", "po"):
         code = (parsed.so_no if source == "so" else parsed.po_no) or bare or said
-        found = await lookup_orders(db, customer, listed_only=True,
+        found = await lookup_orders(db, customer, listed_only=True, all_sos=(source == "po"),
                                     **({"so_no": code} if source == "so" else {"po_no": code}))
         if found.kind != "ok" or not found.rows:
             return None
-        return _describe(found.rows, found.so_no if source == "so" else (found.rows[0].po_no or code), await _lang(db, phone))
+        rows = found.rows
+        if so and source == "po":  # one PO can span several orders: this one only
+            rows = [r for r in rows if _norm(r.so_no) == _norm(so)]
+            if not rows:
+                return None
+        return _describe(rows, found.so_no if source == "so" else (rows[0].po_no or code), await _lang(db, phone))
 
     if source == "fg":
         code = parsed.fg_code or bare or said
@@ -136,7 +141,7 @@ async def _matching(db, customer, spec: dict) -> list:
     bare = parsed.bare_codes[0] if parsed.bare_codes else ""
     if find in ("so", "po"):
         code = (parsed.so_no if find == "so" else parsed.po_no) or bare or said
-        found = await lookup_orders(db, customer, listed_only=True,
+        found = await lookup_orders(db, customer, listed_only=True, all_sos=(find == "po"),  # every order on the PO
                                     **({"so_no": code} if find == "so" else {"po_no": code}))
         return found.rows if found.kind == "ok" else []
     if find == "fg":
