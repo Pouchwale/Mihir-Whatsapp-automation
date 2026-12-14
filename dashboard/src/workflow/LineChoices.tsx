@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Lang } from "../api";
 import type { I18n, WfNode, WorkflowDoc } from "./types";
 
@@ -80,7 +80,6 @@ function replies(s: string, picked: boolean): { label: string; text: Required<I1
     { label: "Status only", text: three("") },
     { label: "Short", text: { en: `*SO {${s}_so}* - {${s}_status}`, hi: `*SO {${s}_so}* - {${s}_status}`, gu: `*SO {${s}_so}* - {${s}_status}` } },
     { label: "With item", text: three(`*SO {${s}_so} · {${s}_items}*\n`) },
-    { label: "With PO", text: three(`*SO {${s}_so}* (PO {${s}_po})\n`) },
   ];
   if (picked) out.splice(3, 0, { label: "With item and description", text: three(`*SO {${s}_so} · {${s}_items}*\n{${s}_fg_description}\n`) });
   return out;
@@ -98,20 +97,37 @@ export function OrderReplyChoices({ node, doc, lang, set }: {
   const sample: Record<string, string> = {
     [`${s}_so`]: SAMPLE_ROW.so_no, [`${s}_items`]: SAMPLE_ROW.fg_item_code, [`${s}_po`]: SAMPLE_ROW.po_no,
     [`${s}_status`]: SAMPLE_ROW.real_status, [`${s}_fg_description`]: SAMPLE_ROW.fg_description, [s]: SAMPLE_ROW.so_no,
+    [`${s}_reply`]: `*SO ${SAMPLE_ROW.so_no} · ${SAMPLE_ROW.fg_item_code}* - ${SAMPLE_ROW.real_status}`,
   };
   const options = replies(s, chosen.picked);
   const current = (node.text ?? {})[lang] ?? node.text?.en ?? "";
   const on = options.find((o) => o.text.en === (node.text?.en ?? ""));
+  const follow = `{${s}_reply}`;
+  const follows = (node.text?.en ?? "").trim() === follow;
   return (
     <div className="space-y-1.5 rounded-lg border border-slate-200 p-2">
       <div className="flex items-center gap-2">
-        <span className="text-xs font-medium text-slate-600">Ready-made order reply</span>
+        <span className="text-xs font-medium text-slate-600">Order reply</span>
         {answers.length > 1 && (
           <select className="input text-xs py-0.5 ml-auto" value={s} aria-label="Order from" onChange={(e) => setStore(e.target.value)}>
             {answers.map((a) => <option key={a.store} value={a.store}>{a.title} ({a.store})</option>)}
           </select>
         )}
       </div>
+      <FollowsDisplay on={follows} what="The checked order"
+        onChange={(yes) => set({ text: yes ? { en: follow, hi: follow, gu: follow } : { ...options[1].text } })}>
+        <OwnReply options={options} on={on} current={current} sample={sample} s={s} picked={chosen.picked} set={set} />
+      </FollowsDisplay>
+    </div>
+  );
+}
+
+function OwnReply({ options, on, current, sample, s, picked, set }: {
+  options: { label: string; text: Required<I18n> }[]; on: { label: string; text: Required<I18n> } | undefined;
+  current: string; sample: Record<string, string>; s: string; picked: boolean; set: (p: Partial<WfNode>) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
       <div className="grid grid-cols-1 gap-1">
         {options.map((o) => (
           <label key={o.label} className={`flex gap-2 items-start rounded-md border px-2 py-1.5 cursor-pointer ${on === o ? "border-brand-500 bg-brand-50" : "border-slate-200"}`}>
@@ -126,7 +142,7 @@ export function OrderReplyChoices({ node, doc, lang, set }: {
           <input type="radio" className="mt-0.5" checked={!on} readOnly aria-label="Write my own" />
           <span className="min-w-0">
             <span className="block text-xs font-semibold">Write my own</span>
-            <span className="block text-[11px] text-slate-500">Type it in the box above, with {`{${s}_so}`} {`{${s}_items}`} {`{${s}_po}`} {`{${s}_status}`}{chosen.picked ? ` {${s}_fg_description}` : ""}</span>
+            <span className="block text-[11px] text-slate-500">Type it in the box above, with {`{${s}_so}`} {`{${s}_items}`} {`{${s}_po}`} {`{${s}_status}`}{picked ? ` {${s}_fg_description}` : ""}</span>
           </span>
         </label>
       </div>
@@ -134,6 +150,32 @@ export function OrderReplyChoices({ node, doc, lang, set }: {
         <div className="text-[11px] text-slate-500">Customer reads: <span className="text-slate-800 whitespace-pre-line">{fillLine(current, sample).replace(/\*/g, "")}</span></div>
       )}
       <div className="text-[11px] text-slate-500">A ready-made reply fills English, हिंदी and ગુજરાતી at once; you can still change the words after.</div>
+    </div>
+  );
+}
+
+/** "Uses Order display" or "Use my own for this step": the step follows the Order display page unless
+ *  the owner chooses to word it here. */
+export function FollowsDisplay({ on, onChange, what, children }: {
+  on: boolean; onChange: (on: boolean) => void; what: string; children: ReactNode;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className={`flex gap-2 items-start rounded-md border px-2 py-1.5 cursor-pointer ${on ? "border-brand-500 bg-brand-50" : "border-slate-200"}`}>
+        <input type="radio" className="mt-0.5" checked={on} onChange={() => onChange(true)} aria-label="Uses Order display" />
+        <span className="min-w-0">
+          <span className="block text-xs font-semibold">Uses Order display</span>
+          <span className="block text-[11px] text-slate-500">{what} reads as set on the <a className="underline" href="/admin/status-names" target="_blank" rel="noreferrer">Order display</a> page, in every language.</span>
+        </span>
+      </label>
+      {on ? (
+        <button type="button" className="text-[11px] text-slate-500 underline" onClick={() => onChange(false)}>Use my own for this step</button>
+      ) : (
+        <div className="space-y-1.5 rounded-md border border-slate-200 p-2">
+          <div className="text-[11px] font-semibold text-slate-600">My own for this step</div>
+          {children}
+        </div>
+      )}
     </div>
   );
 }

@@ -332,7 +332,10 @@ async def send_daily(by: str = "daily send", only: list[int] | None = None) -> i
                         first_old.setdefault(c["field"], c["old"])
                         latest[c["field"]] = c
                 merged = [{**c, "old": first_old[f]} for f, c in latest.items()
-                          if _norm(first_old[f]).casefold() != _norm(c["new"]).casefold()]
+                          if _norm(first_old[f]).casefold() != _norm(c["new"]).casefold()
+                          # hidden stage to hidden stage reads the same to the customer: nothing to tell
+                          and not (f == "real_status" and status_names.is_hidden(first_old[f])
+                                   and status_names.is_hidden(c["new"]))]
                 is_new = any(u.is_new for u in group)
                 if not merged and not is_new:
                     last.status, last.handled_by = "discarded", by

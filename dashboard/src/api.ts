@@ -500,7 +500,7 @@ export type StatusWording = Partial<Record<"en" | "hi" | "gu", string>>;
 export type StatusSeen = { key: string; lines: number; example: string; default: string };
 /** How a status is put together: with its date and time, the date only, or no date; and whether an
  *  item listed more than once is told once (newest) or every time (all). */
-export type StatusOptions = { time: "datetime" | "date" | "off" | "custom"; repeats: "newest" | "all"; format?: StatusWording;
+export type StatusOptions = { time: "datetime" | "date" | "off" | "custom"; style?: "short" | "detailed"; format?: StatusWording;
   date?: "text" | "slash" | "dash" | "custom"; date_format?: string;
   /** stages customers are not told about; they read hidden_text instead */
   hidden?: string[]; hidden_text?: StatusWording };
@@ -508,7 +508,12 @@ export const statusNames = {
   get: () => req<{ names: Record<string, StatusWording>; options?: StatusOptions; seen: StatusSeen[] }>("/status-names"),
   save: (names: Record<string, StatusWording>, options?: StatusOptions) => req<{ ok: boolean; names: Record<string, StatusWording>; options?: StatusOptions }>(
     "/status-names", { method: "PUT", body: JSON.stringify({ names, options }) }),
+  preview: (names: Record<string, StatusWording>, options: StatusOptions, so = "") => req<OrderPreview>(
+    "/status-names/preview", { method: "POST", body: JSON.stringify({ names, options, so }) }),
 };
+export type PreviewRow = { title: string; description: string };
+export type OrderPreview = { sos: string[]; so: string; found: boolean; lines?: number;
+  langs?: Record<"en" | "hi" | "gu", { reply: string; order_row: PreviewRow; item_rows: PreviewRow[]; order_line: string; item_lines: string[] }> };
 export const testData = {
   list: () => req<{ customers: TestCustomer[]; orders: TestOrder[]; match_by: string; real: { customers: number; orders: number } }>("/test-data"),
   addCustomer: (c: { phone: string; name: string; code: string }) => req<TestCustomer>("/test-data/customers", { method: "POST", body: JSON.stringify(c) }),

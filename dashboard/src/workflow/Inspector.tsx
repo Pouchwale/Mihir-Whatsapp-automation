@@ -7,7 +7,7 @@ import {
   TemplatePanel, fieldsOf, useDataFields,
 } from "./panels";
 import { NodeIcon, styleOf } from "./icons";
-import { LineChoices, OrderReplyChoices, orderAnswers } from "./LineChoices";
+import { FollowsDisplay, LineChoices, OrderReplyChoices, orderAnswers } from "./LineChoices";
 import { NodeContext, useNodeId, useTranslate } from "./translate";
 import { MediaPreview, WaText } from "./whatsapp";
 import {
@@ -359,7 +359,7 @@ function QuestionPanel({ node, doc, lang, set, sideBySide }: {
       </div>
       <label className="block space-y-1">
         <span className="text-xs font-medium text-slate-600">How they answer</span>
-        <select className="input w-full" value={input.kind} onChange={(e) => setInput({ kind: e.target.value as InputKind })}>
+        <select className="input w-full" value={input.kind} onChange={(e) => { const kind = e.target.value as InputKind; setInput(kind === "data_list" ? { kind, display: "global" } : { kind }); }}>
           <option value="buttons">Tap buttons (up to 3)</option>
           <option value="list">A list (up to 10 rows)</option>
           <option value="text">They type it</option>
@@ -826,12 +826,15 @@ function DataListPanel({ node, doc, input, setInput, lang, sideBySide }: {
           <option value="buttons">Always buttons (only the first 3)</option>
         </select>
       </label>
+      {(chosen?.source ?? "orders") === "orders" ? (
+        <FollowsDisplay on={input.display === "global"} what="Each row"
+          onChange={(yes) => setInput(yes ? { display: "global" } : { display: "", title_field: input.title_field || "so_no" })}>
       <LineChoices label="Each row reads" fields={fields} key={`t-${node.id}`}
         value={input.title_line || (input.title_field ? `{${input.title_field}}` : "")}
         presets={(chosen?.group ?? "so") === "line"
           ? [{ label: "SO number", line: "{so_no}" }, { label: "Item code", line: "{fg_item_code}" },
             { label: "SO and item", line: "SO {so_no} · {fg_item_code}" }, { label: "PO number", line: "{po_no}" }]
-          : [{ label: "SO number", line: "{so_no}" }, { label: "SO and PO", line: "SO {so_no} · PO {po_no}" },
+          : [{ label: "SO number", line: "{so_no}" },
             { label: "PO number", line: "{po_no}" }]}
         onChange={(line) => {
           const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
@@ -845,8 +848,32 @@ function DataListPanel({ node, doc, input, setInput, lang, sideBySide }: {
           const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
           setInput(one || !line.trim() ? { description_field: one ? one[1] : "", description_line: "" } : { description_line: line, description_field: "" });
         }} max={200} />
+        </FollowsDisplay>
+      ) : (
+        <>
+      <LineChoices label="Each row reads" fields={fields} key={`t-${node.id}`}
+        value={input.title_line || (input.title_field ? `{${input.title_field}}` : "")}
+        presets={(chosen?.group ?? "so") === "line"
+          ? [{ label: "SO number", line: "{so_no}" }, { label: "Item code", line: "{fg_item_code}" },
+            { label: "SO and item", line: "SO {so_no} · {fg_item_code}" }, { label: "PO number", line: "{po_no}" }]
+          : [{ label: "SO number", line: "{so_no}" },
+            { label: "PO number", line: "{po_no}" }]}
+        onChange={(line) => {
+          const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
+          setInput(one ? { title_field: one[1], title_line: "" } : { title_line: line, title_field: input.title_field || "so_no" });
+        }} max={200} />
+      <LineChoices label="Smaller line under it (optional)" fields={fields} key={`d-${node.id}`}
+        value={input.description_line || (input.description_field ? `{${input.description_field}}` : "")}
+        presets={[{ label: "Nothing", line: "" }, { label: "Status", line: "{real_status}" },
+          { label: "Item name", line: "{fg_description}" }, { label: "Item name and status", line: "{fg_description} - {real_status}" }]}
+        onChange={(line) => {
+          const one = /^\{([a-z0-9_]+)\}$/.exec(line.trim());
+          setInput(one || !line.trim() ? { description_field: one ? one[1] : "", description_line: "" } : { description_line: line, description_field: "" });
+        }} max={200} />
+        </>
+      )}
       {pick("Group rows under (optional)", "section_field", "No grouping")}
-      {(input.show ?? "auto") !== "list" && (input.description_field || input.description_line) && (
+      {(input.show ?? "auto") !== "list" && (input.display === "global" || input.description_field || input.description_line) && (
         <div className="text-[11px] text-amber-800">
           Buttons show the title only, so the smaller line is not shown when there are three or fewer rows.
         </div>

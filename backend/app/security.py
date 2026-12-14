@@ -10,6 +10,8 @@ exists, the ADMIN_KEY header still works so that account can be created; after t
 """
 from __future__ import annotations
 
+import ipaddress
+
 import hmac
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -37,6 +39,16 @@ def forget_user_cache() -> None:
 
 
 def client_ip(request: Request) -> str:
+    """The visitor's address. Render's edge (Cloudflare) sets CF-Connecting-IP itself, overwriting any
+    value the visitor sent, whereas the leftmost X-Forwarded-For - what uvicorn's proxy headers give
+    as request.client - is whatever the visitor chose to put there. Without that header (local runs,
+    other hosts) it is the connection's address as before."""
+    for name in ("cf-connecting-ip", "true-client-ip"):
+        value = (request.headers.get(name) or "").strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            continue
     return request.client.host if request.client else ""
 
 

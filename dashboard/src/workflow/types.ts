@@ -56,6 +56,8 @@ export interface WfInput {
   /** data_list: the owner's own row title / smaller line, e.g. "SO {so_no} · {fg_item_code}" (overrides the field) */
   title_line?: string;
   description_line?: string;
+  /** data_list: "global" = rows read as the Order display page says; unset = the owner's own lines */
+  display?: "global" | "";
   section_field?: string;
   button_text?: I18n;
   section_title?: I18n;
@@ -134,6 +136,8 @@ export interface WfNode {
   filter?: { field: string; op: string; value: string }[];
   /** what one row reads in {store_list}, e.g. "SO {so_no} - {real_status}" */
   list_line?: string;
+  /** data: "global" = {x_list} reads as the Order display page says; unset = list_line */
+  display?: "global" | "";
   // jump
   workflow?: string;
   // product list (WhatsApp catalogue)
@@ -351,7 +355,7 @@ export function blankNode(kind: NodeKind, x: number, y: number): WfNode {
   if (kind === "data") {
     return {
       ...base, source: "orders", find: "all", match: "", group: "so", sort: "newest", limit: DATA_ROWS_MAX,
-      store: "orders", save: {}, filter: [], list_line: DATA_LIST_LINE,
+      store: "orders", save: {}, filter: [], list_line: DATA_LIST_LINE, display: "global",
     };
   }
   return { ...base, assign: {} };

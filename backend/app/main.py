@@ -159,8 +159,14 @@ if STATIC_DIR.exists():
         # backend/.env (WATI token, admin key) with no key at all.
         candidate = (STATIC_DIR / path).resolve()
         if path and candidate.is_file() and candidate.is_relative_to(STATIC_ROOT):
-            return FileResponse(candidate)
-        return FileResponse(STATIC_DIR / "index.html")
+            # Built files carry a hash in their name, so they never change: keep them a year. Anything
+            # else (the icon) is checked again each time.
+            hashed = path.startswith("assets/")
+            return FileResponse(candidate, headers={
+                "Cache-Control": "public, max-age=31536000, immutable" if hashed else "no-cache"})
+        # The page itself names the current build's files, so it must never come from a stale cache:
+        # after a deploy the old files are gone and a cached page would load a blank dashboard.
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 else:
 
     @app.get("/admin", include_in_schema=False)

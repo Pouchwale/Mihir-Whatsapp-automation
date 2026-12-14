@@ -79,8 +79,9 @@ VALIDATE_TYPES = ("any", "number", "email", "phone", "regex", "date", "url", "ti
 # What an answer can be checked against in the business's own data (workflow/lookup.py), and the
 # values saved beside the answer when it is found - {order_status}, {order_items}, ...
 LOOKUP_SOURCES = ("so", "po", "fg", "customer_code")
-LOOKUP_FIELDS = {"so": ("status", "so", "po", "items", "count"), "po": ("status", "so", "po", "items", "count"),
-                 "fg": ("status", "so", "po", "items", "count"), "customer_code": ("name",)}
+LOOKUP_FIELDS = {"so": ("status", "so", "po", "items", "count", "reply"),
+                 "po": ("status", "so", "po", "items", "count", "reply"),
+                 "fg": ("status", "so", "po", "items", "count", "reply"), "customer_code": ("name",)}
 FILE_ANSWERS = ("image", "document", "video", "audio")
 
 # ---------------- "Find in your data" ----------------

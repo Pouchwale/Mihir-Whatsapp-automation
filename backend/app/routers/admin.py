@@ -585,11 +585,16 @@ async def list_imports(db: AsyncSession = Depends(get_db), kind: str | None = No
     return [_run_dict(r) for r in (await db.execute(stmt)).scalars().all()]
 
 
+UPLOAD_MAX = 25_000_000  # a customer list is a few hundred KB; this only stops a wrong file
+
+
 @api.post("/import-customers")
 async def import_customers(file: UploadFile | None = File(default=None)):
     if file is None:  # "Import now" from the configured source: failures retry automatically
         return _run_dict(await recovery.run_customers("manual (dashboard)"))
-    body = await file.read()
+    body = await file.read(UPLOAD_MAX + 1)
+    if len(body) > UPLOAD_MAX:
+        raise HTTPException(413, f"That file is over {UPLOAD_MAX // 1_000_000} MB. Save only the sheet you need and try again.")
     r = await customer_sync.run(body, source_desc=f"upload {file.filename}")
     await activity.record("data", "customers_uploaded", target=file.filename, ok=r.ok,
                           detail={"accepted": r.accepted, "rejected": r.rejected, "error": r.error})

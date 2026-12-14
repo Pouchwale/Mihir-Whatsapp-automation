@@ -66,13 +66,20 @@ def _describe(rows, value, lang: str = "en") -> dict[str, str]:
     since when, once per item (the newest row of an item that appears more than once)."""
     rows = status_names.newest_per_item(rows)
     items = list(dict.fromkeys(r.fg_item_code for r in rows if r.fg_item_code))
+    several_sos = len({r.so_no for r in rows}) > 1  # e.g. an item code that is in two orders
     if len(rows) == 1:
         status = status_names.with_time(rows[0].real_status, lang)
+    elif several_sos:
+        status = "\n".join(f"• SO {r.so_no}" + (f" · {r.fg_item_code}" if r.fg_item_code else "")
+                           + f": {status_names.with_time(r.real_status, lang) or '-'}" for r in rows[:10])
     else:
         status = "\n".join(f"• {r.fg_item_code or r.so_no}: {status_names.with_time(r.real_status, lang) or '-'}"
                            for r in rows[:10])
-    return {"value": str(value), "status": status, "so": rows[0].so_no or "", "po": rows[0].po_no or "",
-            "items": ", ".join(items), "count": str(len(rows))}
+    so = rows[0].so_no or ""
+    po = next((r.po_no for r in rows if getattr(r, "po_no", "")), "")  # the line that has one
+    desc = (getattr(rows[0], "fg_description", "") or "") if len(items) == 1 else ""
+    return {"value": str(value), "status": status, "so": so, "po": po, "items": ", ".join(items), "count": str(len(rows)),
+            "reply": status_names.order_reply("" if several_sos else so, ", ".join(items), po, desc, status, lang)}
 
 
 def _norm(code: str | None) -> str:

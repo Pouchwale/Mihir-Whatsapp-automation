@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
   Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
-  LayoutDashboard, LogOut, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
+  LayoutDashboard, LogOut, Menu, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
   Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Workflow, type LucideIcon,
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
@@ -44,7 +44,7 @@ const NAV: NavGroup[] = [
     items: [
       { to: "/workflows", label: "Workflows", icon: Workflow },
       { to: "/templates", label: "Bot messages", icon: MessageSquareText },
-      { to: "/status-names", label: "Status wording", icon: Tags },
+      { to: "/status-names", label: "Order display", icon: Tags },
       { to: "/simulator", label: "Test chat", icon: FlaskConical },
     ],
   },
@@ -111,7 +111,7 @@ function ModePill({ mode }: { mode: Mode | null }) {
   if (!mode || mode.mode !== "dev") return null;
   return (
     <span className="badge !py-1 bg-pw-yellow text-ink border-2 border-ink" title={`Orders from: ${mode.orders_source}`}>
-      <span className="w-2 h-2 rounded-full bg-ink" /> Dev mode
+      <span className="w-2 h-2 rounded-full bg-ink" /> <span className="hidden xl:inline">Dev mode</span><span className="xl:hidden">Dev</span>
     </span>
   );
 }
@@ -132,7 +132,7 @@ function WatiBadge() {
     <NavLink to="/system?tab=whatsapp" title={s.reason || t.label}
       className={`badge !py-1 border-2 border-ink ${t.cls}`}>
       <span className={`w-2 h-2 rounded-full ${s.state === "up" ? "bg-emerald-500 animate-pulse" : s.state === "down" ? "bg-white" : "bg-ink"}`} />
-      {t.label}
+      <span className="hidden xl:inline">{t.label}</span><span className="xl:hidden">WhatsApp</span>
     </NavLink>
   );
 }
@@ -177,7 +177,8 @@ function BotSwitch() {
       <button onClick={() => flip(target)} disabled={busy}
         title={err || `${label}: ${live ? "online" : "offline"}${s.changed_by ? ` - last changed by ${s.changed_by}` : ""}`}
         className={`btn !h-8 ${live ? "bg-emerald-50 text-emerald-800" : "bg-pw-orange text-white"}`}>
-        <Power className="w-3.5 h-3.5" /> {label} {live ? "online" : "offline"}
+        <Power className="w-3.5 h-3.5" /> <span className="hidden xl:inline">{label} {live ? "online" : "offline"}</span>
+        <span className="xl:hidden">{target === "bot" ? "Bot" : "Flows"}</span>
       </button>
     );
   };
@@ -241,6 +242,8 @@ export default function App() {
   });
   const { pathname } = useLocation();
   const editor = pathname.startsWith("/workflows/");
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [pathname]);
 
   useEffect(() => {
     onSignedOut(() => setUser(null));
@@ -307,30 +310,44 @@ export default function App() {
         <ChangePassword forced={user.must_change_password} onClose={() => setPw(false)}
           onDone={(s) => { setUser(s.user); setPw(false); }} />
       )}
-      <Sidebar nav={nav} collapsed={collapsed || editor} onToggle={toggle} />
+      <div className={editor ? "flex" : "hidden lg:flex"}>
+        <Sidebar nav={nav} collapsed={collapsed || editor} onToggle={toggle} />
+      </div>
+      {drawer && !editor && (
+        // below 1024px the menu is a drawer, so the page keeps the whole width
+        <div className="lg:hidden fixed inset-0 z-40 flex" role="dialog" aria-modal="true" aria-label="Menu">
+          <div className="absolute inset-0 bg-ink/40" onClick={() => setDrawer(false)} />
+          <div className="relative z-10 flex h-full shadow-xl">
+            <Sidebar nav={nav} collapsed={false} onToggle={() => setDrawer(false)} />
+          </div>
+        </div>
+      )}
       <div className="flex-1 min-w-0 flex flex-col">
         {!editor && (
-          <header className="h-[72px] shrink-0 bg-white border-b-2 border-ink flex items-center gap-3 px-6">
-            <div className="min-w-0 truncate text-[12px] font-extrabold uppercase tracking-[0.06em]">
+          <header className="h-[64px] lg:h-[72px] shrink-0 bg-white border-b-2 border-ink flex items-center gap-2 lg:gap-3 px-3 lg:px-6">
+            <button className="lg:hidden btn-ghost !px-2.5" aria-label="Open the menu" onClick={() => setDrawer(true)}><Menu className="w-5 h-5" /></button>
+            <div className="hidden sm:block min-w-0 truncate text-[12px] font-extrabold uppercase tracking-[0.06em]">
               {current?.group && <span className="text-pw-pink-shade">{current.group}<span className="mx-2 text-ink/40">|</span></span>}
               <span className="text-ink">{current?.label ?? ""}</span>
             </div>
-            <div className="ml-auto flex items-center gap-2.5">
-              <ModePill mode={mode} />
-              {isAdmin && <WatiBadge />}
+            <div className="ml-auto flex items-center gap-1.5 lg:gap-2.5 min-w-0">
+              <span className="hidden sm:contents">
+                <ModePill mode={mode} />
+                {isAdmin && <WatiBadge />}
+              </span>
               {isAdmin && <BotSwitch />}
-              <div className="hidden md:block text-right leading-tight pl-1">
+              <div className="hidden 2xl:block text-right leading-tight pl-1">
                 <div className="text-sm font-extrabold">{user.name}</div>
                 <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-slate-600">{user.role}</div>
               </div>
-              {user.id !== null && <button className="btn-ghost !px-3" title="Change password" onClick={() => setPw(true)}><KeyRound className="w-4 h-4" /></button>}
-              <button className="btn-ghost" onClick={signOut}><LogOut className="w-4 h-4" /> Sign out</button>
+              {user.id !== null && <button className="hidden sm:inline-flex btn-ghost !px-3" title="Change password" onClick={() => setPw(true)}><KeyRound className="w-4 h-4" /></button>}
+              <button className="btn-ghost !px-3 xl:!px-4" onClick={signOut} title="Sign out" aria-label="Sign out"><LogOut className="w-4 h-4" /><span className="hidden xl:inline">Sign out</span></button>
             </div>
           </header>
         )}
         <main className={`flex-1 min-h-0 ${editor ? "overflow-hidden" : "overflow-y-auto"}`}>
           {editor ? routes : (
-            <div className="max-w-7xl mx-auto px-6 py-6 space-y-5">
+            <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5">
               {routes}
               {version && <div className="pt-6 text-[11px] font-bold uppercase tracking-[0.06em] text-slate-500">PouchWale order bot | v{version}</div>}
             </div>

@@ -336,12 +336,18 @@ async def restore_from_drive(body: RestoreIn, request: Request, user: User | Non
     return await _restore(data, f"Google Drive file {body.file_id}")
 
 
+RESTORE_MAX = 500_000_000
+
+
 @router.post("/backups/restore-upload")
 async def restore_from_upload(file: UploadFile = File(...), user: User | None = Depends(require_admin),
                               x_stepup_token: str | None = Header(default=None)):
     if user is not None and not auth.use_stepup(x_stepup_token or "", user.id, "restore_backup"):
         raise stepup_required("restore_backup")
-    return await _restore(await file.read(), f"uploaded file {file.filename}")
+    body = await file.read(RESTORE_MAX + 1)
+    if len(body) > RESTORE_MAX:
+        raise HTTPException(413, f"That file is over {RESTORE_MAX // 1_000_000} MB - it is not a backup of this bot.")
+    return await _restore(body, f"uploaded file {file.filename}")
 
 
 # ---------------- version ----------------

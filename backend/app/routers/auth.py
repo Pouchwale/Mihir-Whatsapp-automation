@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db import get_db
 from ..models import ROLES, User, utcnow
-from ..security import bind_actor, has_users, require_admin, require_staff, require_stepup, stepup_required
+from ..security import bind_actor, client_ip, has_users, require_admin, require_staff, require_stepup, stepup_required
 from ..services import activity, alerts, auth
 from ..utils.phone import normalize_phone
 
@@ -54,7 +54,7 @@ class SetupIn(BaseModel):
 async def setup_owner(body: SetupIn, request: Request, db: AsyncSession = Depends(get_db)):
     """Create the first owner. Needs the ADMIN_KEY from .env; once done, that key opens nothing."""
     bind_actor(request, None, name="setup")
-    if not auth.ip_allowed("setup:" + (request.client.host if request.client else "")):
+    if not auth.ip_allowed("setup:" + client_ip(request)):
         raise HTTPException(429, "Too many attempts from this address. Wait 10 minutes.")
     if await has_users(db):
         raise HTTPException(409, "The owner account already exists. Sign in instead.")
@@ -85,7 +85,7 @@ class LoginIn(BaseModel):
 @router.post("/login")
 async def login(body: LoginIn, request: Request, db: AsyncSession = Depends(get_db)):
     bind_actor(request, None, name=(body.login or "")[:60] or "anonymous")
-    if not auth.ip_allowed(request.client.host if request.client else ""):
+    if not auth.ip_allowed(client_ip(request)):
         await activity.record("security", "sign_in_throttled", ok=False, detail={"login": body.login[:60]})
         raise HTTPException(429, "Too many sign-in attempts from this address. Wait 10 minutes.")
     try:
@@ -107,7 +107,7 @@ class CodeIn(BaseModel):
 @router.post("/otp")
 async def finish_login(body: CodeIn, request: Request, db: AsyncSession = Depends(get_db)):
     bind_actor(request, None)
-    if not auth.ip_allowed(request.client.host if request.client else ""):
+    if not auth.ip_allowed(client_ip(request)):
         raise HTTPException(429, "Too many attempts from this address. Wait 10 minutes.")
     try:
         res = await auth.finish_login(db, body.challenge_id, body.code, body.device_id)

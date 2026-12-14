@@ -68,8 +68,8 @@ export const OUTCOME_TONE: Record<string, string> = {
 
 export function Stat({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: string }) {
   return (
-    <div className="card">
-      <div className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-slate-600">{label}</div>
+    <div className="card h-full flex flex-col">
+      <div className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-slate-600 min-h-[2.4em] leading-snug">{label}</div>
       <div className={`font-display font-black text-4xl leading-none mt-2 ${tone === "red" ? "text-rose-600" : tone === "amber" ? "text-amber-700" : tone === "green" ? "text-emerald-600" : "text-ink"}`}>{value}</div>
       {sub && <div className="text-xs font-semibold text-slate-600 mt-1.5">{sub}</div>}
     </div>

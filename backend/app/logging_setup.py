@@ -2,11 +2,28 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import re
 import sys
 
 import structlog
 
 from .config import get_settings
+
+
+_SECRET_IN_URL = re.compile(r"((?:token|key|api_key|secret)=)[^&\s\"']+", re.IGNORECASE)
+
+
+class MaskSecrets(logging.Filter):
+    """WATI calls the webhook with ?token=… in the URL, and uvicorn's access log prints whole URLs.
+    Anyone who can read the logs could otherwise post fake customer messages."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            args = record.args if isinstance(record.args, tuple) else (record.args,)
+            record.args = tuple(_SECRET_IN_URL.sub(r"\1***", a) if isinstance(a, str) else a for a in args)
+        if isinstance(record.msg, str):
+            record.msg = _SECRET_IN_URL.sub(r"\1***", record.msg)
+        return True
 
 
 def setup_logging() -> None:
@@ -32,6 +49,8 @@ def setup_logging() -> None:
             )
         )
     logging.basicConfig(format="%(message)s", level=level, handlers=handlers, force=True)
+    for name in ("uvicorn.access", "uvicorn.error", "uvicorn", "httpx"):
+        logging.getLogger(name).addFilter(MaskSecrets())
     for noisy in ("httpx", "httpcore", "apscheduler", "aiosqlite"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     renderer = structlog.dev.ConsoleRenderer() if s.is_dev else structlog.processors.JSONRenderer()

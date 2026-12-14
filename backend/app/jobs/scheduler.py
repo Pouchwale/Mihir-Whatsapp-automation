@@ -19,7 +19,7 @@ def _backup_trigger(hhmm: str) -> CronTrigger:
         h, m = 2, 0
     total = (h * 60 + m - 330) % (24 * 60)
     return CronTrigger(hour=total // 60, minute=total % 60, timezone=timezone.utc)
-from . import customer_sync, order_refresh, session_cleanup, workflow_timer
+from . import customer_sync, order_refresh, retention, session_cleanup, workflow_timer
 
 log = structlog.get_logger(__name__)
 scheduler = AsyncIOScheduler()
@@ -44,6 +44,9 @@ def start() -> None:
     # Order auto-updates set to "once a day": India time, like the backup.
     scheduler.add_job(auto_updates.run_daily_job, _backup_trigger(auto_updates.config()["daily_time"]),
                       id="auto_updates_daily", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
+    # Old chat logs, finished queue items and expired sign-ins: 03:00 India time, after the backup.
+    scheduler.add_job(retention.run, _backup_trigger("03:00"), id="retention", replace_existing=True,
+                      misfire_grace_time=6 * 3600, coalesce=True)
     scheduler.start()
     log.info("scheduler_started", customer_sync_cron=s.customer_sync_cron, order_refresh_minutes=s.order_refresh_minutes)
 

@@ -18,6 +18,7 @@ from ..jobs import queue_worker
 from ..models import InboundQueue, MessageLog, WebhookLog, utcnow
 from ..services import alerts, rate_limit
 from ..services.processor import extract_message
+from .. import security
 
 log = structlog.get_logger(__name__)
 router = APIRouter()
@@ -163,7 +164,7 @@ async def wati_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     written to webhook_log, and a genuine internal fault gets a few 503s (WATI re-sends, so the
     customer's message survives a blip) before we give up and protect the registration instead."""
     s = get_settings()
-    client_ip = request.client.host if request.client else ""
+    client_ip = security.client_ip(request)
     token = (request.query_params.get("token") or "").strip()
     expected = (s.wati_webhook_token or "").strip()
 

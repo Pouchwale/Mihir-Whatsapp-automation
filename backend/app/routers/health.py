@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 
 from ..config import get_settings
@@ -44,4 +45,9 @@ async def status_payload() -> dict:
 
 @router.get("/health")
 async def health():
-    return await status_payload()
+    """For Render's health check and uptime monitors: 503 when the database cannot be reached, so a
+    broken instance is restarted rather than kept serving. Public, so it says no more than needed -
+    the full picture is on the dashboard (System)."""
+    full = await status_payload()
+    body = {"status": full["status"], "db": full["db"], "orders_stale": full["orders_stale"], "time": full["time"]}
+    return JSONResponse(body, status_code=200 if full["db"] else 503)

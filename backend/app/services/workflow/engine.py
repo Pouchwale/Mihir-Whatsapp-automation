@@ -16,7 +16,7 @@ from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
 
-from .. import menus
+from .. import menus, status_names
 from ..templates import norm_trigger, trigger_matches
 from . import actions as act
 from .schema import (ACTION_TYPES, AI_ANSWER_MAX, DATA_FIELDS_MAX, DATA_LIST_LINE, DATA_ROWS_MAX, DATA_SHOW,
@@ -897,9 +897,17 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
     out: list[dict] = []
     title_line = str(spec.get("title_line") or "").strip()
     desc_line = str(spec.get("description_line") or "").strip()
+    follows = spec.get("display") == "global" and got.get("source", "orders") == "orders"
+    per_item = got.get("group") == "line"
+    seen_sos: dict[str, set] = {}
     for row in rows:
-        # The owner's own line ("SO {so_no} · {fg_item_code}") when written, else the one field chosen.
-        raw = _fill_row(title_line, row) if title_line else str(row.get(str(spec.get("title_field") or "")) or "")
+        seen_sos.setdefault(str(row.get("fg_item_code") or ""), set()).add(str(row.get("so_no") or ""))
+    for row in rows:
+        # Order display's choice; else the owner's own line ("SO {so_no} · {fg_item_code}"); else one field.
+        if follows:
+            raw = status_names.row_title(row, per_item, len(seen_sos.get(str(row.get("fg_item_code") or ""), ())) > 1)
+        else:
+            raw = _fill_row(title_line, row) if title_line else str(row.get(str(spec.get("title_field") or "")) or "")
         title = menus._cut(" ".join(raw.split()), cap)
         if title:
             # The title is what the phone sends back when they tap, so it is also the value. A
@@ -910,7 +918,8 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
             if row.get("so_no"):
                 synonyms.append(f"SO {row['so_no']}")
             out.append({"value": title, "label": title, "row": row, "synonyms": synonyms,
-                        "description": (" ".join(_fill_row(desc_line, row).split()) if desc_line
+                        "description": (status_names.row_description(row, per_item) if follows
+                                        else " ".join(_fill_row(desc_line, row).split()) if desc_line
                                         else str(row.get(str(spec.get("description_field") or "")) or "")),
                         "section": str(row.get(str(spec.get("section_field") or "")) or "")})
     return out
@@ -1054,9 +1063,9 @@ async def _data(node: dict, state: RunState, data) -> str:
         if kept:
             while len(state.data) >= DATA_SETS_MAX:
                 state.data.pop(next(iter(state.data)))
-            state.data[store] = {"source": spec["source"], "total": len(found), "rows": kept}
+            state.data[store] = {"source": spec["source"], "group": spec["group"], "total": len(found), "rows": kept}
         state.vars[f"{store}_count"] = str(len(found))
-        state.vars[f"{store}_list"] = _data_lines(node, kept)
+        state.vars[f"{store}_list"] = _data_lines(node, kept, spec["group"])
         first = kept[0] if kept else {}
         for name, fld in (node.get("save") or {}).items():
             state.vars[str(name)] = str(first.get(str(fld), ""))
@@ -1091,10 +1100,13 @@ def _keep_rows(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _data_lines(node: dict, rows: list[dict]) -> str:
-    """The rows as text for {orders_list}, one line each, the way the owner worded it."""
-    line = str(node.get("list_line") or DATA_LIST_LINE)
-    out = [_fill_row(line, r) for r in rows]
+def _data_lines(node: dict, rows: list[dict], group: str = "so") -> str:
+    """The rows as text for {orders_list}, one line each: as Order display says, or the owner's own line."""
+    if node.get("display") == "global" and str(node.get("source") or "orders") == "orders":
+        out = [status_names.list_line(r, group == "line") for r in rows]
+    else:
+        line = str(node.get("list_line") or DATA_LIST_LINE)
+        out = [_fill_row(line, r) for r in rows]
     return "\n".join(t for t in out if t.strip())[:menus.BODY_MAX]
 
 
@@ -1118,7 +1130,9 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     by_field = {"so_no": "so", "po_no": "po", "fg_item_code": "fg"}
     title_field = str(spec.get("title_field") or "")
     own = str(spec.get("title_line") or "")
-    if own.strip():  # an own line names the row by the most exact code in it
+    if spec.get("display") == "global" and got.get("source", "orders") == "orders":  # Order display names a row by its item code on a per-item list
+        title_field = "fg_item_code" if got.get("group") == "line" and row.get("fg_item_code") else "so_no"
+    elif own.strip():  # an own line names the row by the most exact code in it
         title_field = next((f for f in ("fg_item_code", "so_no", "po_no") if f"{{{f}}}" in own and row.get(f)), "so_no")
     if title_field == "fg_item_code" and "," in str(row.get("fg_item_code") or ""):
         title_field = "so_no"  # a whole order's row lists several items ("FG-1, FG-2"): check the order
@@ -1132,6 +1146,10 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
         title = str(fresh.pop("value", title))
         row.update({str(k): str(v) for k, v in fresh.items()})
         row["real_status"] = str(fresh.get("status", row.get("real_status", "")))
+    if not row.get("reply"):  # not checked again (no key, or a test without a lookup): build it from the row
+        row["reply"] = status_names.order_reply(
+            str(row.get("so_no") or ""), str(row.get("fg_item_code") or ""), str(row.get("po_no") or ""),
+            str(row.get("fg_description") or ""), str(row.get("real_status") or ""), state.language)
     return row, title, True
 
 
@@ -1152,5 +1170,6 @@ def _clean_data(raw) -> dict[str, dict]:
         except (TypeError, ValueError):
             total = len(rows)
         out[str(name)[:40]] = {"source": str(got.get("source") or "")[:20],
+                               "group": "line" if got.get("group") == "line" else "so",
                                "total": max(len(rows), min(total, 100000)), "rows": rows}
     return out

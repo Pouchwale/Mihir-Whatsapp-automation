@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type WaCatalogue } from "../api";
 import { TemplateBubble, TemplateSelect, TemplateValues } from "../waTemplateParts";
-import { LineChoices } from "./LineChoices";
+import { FollowsDisplay, LineChoices } from "./LineChoices";
 import {
   AI_FAQ_MAX, BUILTIN_ORDER_STATUS, CHAT_STATUSES, DATA_FIELDS, DATA_LIST_LINE, DATA_ROWS_MAX, DataFieldsInfo,
   TeamMember, WfNode, WorkflowDoc, WorkflowSummary, variablesIn, DELAY_MAX_SEC,
@@ -588,15 +588,30 @@ export function DataPanel({ node, doc, set }: { node: WfNode; doc: WorkflowDoc; 
       </div>
 
       <div className="block space-y-1">
+        <span className="text-xs font-medium text-slate-600">The order list <span className="font-mono">{`{${node.store || "orders"}_list}`}</span></span>
+        {(node.source ?? "orders") === "orders" ? (
+          <FollowsDisplay on={node.display === "global"} what="Each line" onChange={(yes) => set({ display: yes ? "global" : "" })}>
         <LineChoices label="Each line of the order list reads" fields={fields} key={`l-${node.id}`}
           value={node.list_line ?? DATA_LIST_LINE} onChange={(list_line) => set({ list_line })}
           presets={[{ label: "SO and status", line: DATA_LIST_LINE }, { label: "SO, item and status", line: "SO {so_no} · {fg_item_code}: {real_status}" },
-            { label: "SO, item name and status", line: "SO {so_no} · {fg_description}: {real_status}" },
-            { label: "With PO", line: "SO {so_no} (PO {po_no}): {real_status}" }]} />
+            { label: "SO, item name and status", line: "SO {so_no} · {fg_description}: {real_status}" }]} />
         <span className="text-[11px] text-slate-500">
           Used by <span className="font-mono">{`{${node.store || "orders"}_list}`}</span>. Fields:{" "}
           {fields.map((x) => `{${x.name}}`).join(" ")}. This one is not translated - the words come from your data.
         </span>
+          </FollowsDisplay>
+        ) : (
+          <>
+        <LineChoices label="Each line of the order list reads" fields={fields} key={`l-${node.id}`}
+          value={node.list_line ?? DATA_LIST_LINE} onChange={(list_line) => set({ list_line })}
+          presets={[{ label: "SO and status", line: DATA_LIST_LINE }, { label: "SO, item and status", line: "SO {so_no} · {fg_item_code}: {real_status}" },
+            { label: "SO, item name and status", line: "SO {so_no} · {fg_description}: {real_status}" }]} />
+        <span className="text-[11px] text-slate-500">
+          Used by <span className="font-mono">{`{${node.store || "orders"}_list}`}</span>. Fields:{" "}
+          {fields.map((x) => `{${x.name}}`).join(" ")}. This one is not translated - the words come from your data.
+        </span>
+          </>
+        )}
       </div>
 
       <div className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] text-sky-900">

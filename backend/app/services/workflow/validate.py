@@ -721,12 +721,15 @@ def _check_data_list(nid: str, node: dict, spec: dict, issues: list[Issue], by_i
     if own and not any(f"{{{k}}}" in own for k in DATA_KEY_FIELDS):
         issues.append(Issue("warn", f"The row title of {name} has no SO, PO, item or customer code in it, so two rows "
                                     "can read the same and the customer cannot tell them apart.", nid, "input.title_line"))
-    names_item = own and "{fg_item_code}" in own or (not own and title == "fg_item_code")
+    follows = spec.get("display") == "global" and str(data_node.get("source") or "orders") == "orders"  # Order display names the rows
+    if spec.get("display") not in (None, "", "global"):
+        issues.append(Issue("fail", f"{name} must follow Order display or use its own row titles.", nid, "input.display"))
+    names_item = not follows and (own and "{fg_item_code}" in own or (not own and title == "fg_item_code"))
     if names_item and str(data_node.get("group") or "so") != "line":
         issues.append(Issue("warn", f"{name} names each row by its item code, but its Find-in-your-data step lists whole "
                                     "orders, so a row can read \"FG-1, FG-2\" and be cut short. Set that step to one row "
                                     "per item, or name rows by the SO.", nid, "input.title_line" if own else "input.title_field"))
-    if not title and not own:
+    if not title and not own and not follows:
         issues.append(Issue("fail", f"{name} does not say what each row should read. Choose the field the customer "
                                     "sees, e.g. the SO number.", nid, "input.title_field"))
     for key, where in (("title_field", "row title"), ("description_field", "row description"),
@@ -739,7 +742,7 @@ def _check_data_list(nid: str, node: dict, spec: dict, issues: list[Issue], by_i
     if str(spec.get("show") or "auto") not in DATA_SHOW:
         issues.append(Issue("fail", f"{name} must show its rows as buttons, as a list, or automatically.",
                             nid, "input.show"))
-    if not own and title in fields and title not in DATA_KEY_FIELDS:
+    if not follows and not own and title in fields and title not in DATA_KEY_FIELDS:
         issues.append(Issue("warn", f'{name} shows "{title}" on every row. Two orders reading the same cannot be '
                                     "told apart, so one of them is left out - a number like the SO is safer.", nid))
     if not str(node.get("store") or ""):

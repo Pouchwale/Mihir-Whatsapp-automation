@@ -51,23 +51,24 @@ def test_the_owner_chooses_date_only_or_no_time(restore_options):
     assert sn.with_time(raw) == "Wait"
 
 
-def test_the_owner_can_show_every_row_of_an_item(restore_options):
+def test_an_item_listed_twice_is_always_told_once_by_its_newest_row(restore_options):
     old = R(so_no="1", fg_item_code="X", real_status="WAIT|2026-10-10T04:45:39.091Z", po_no="")
     new = R(so_no="1", fg_item_code="X", real_status="WAIT|2026-12-06T11:26:59.138Z", po_no="")
     assert sn.newest_per_item([old, new]) == [new]
-    sn._options.update(repeats="all")
-    assert sn.newest_per_item([old, new]) == [old, new]
+    sn._options.update(repeats="all")  # an old saved "every row" choice is ignored now
+    assert sn.newest_per_item([old, new]) == [new]
 
 
 @pytest.mark.asyncio
 async def test_options_are_saved_and_a_bad_value_falls_back(restore_options):
-    await sn.save({}, {"time": "date", "repeats": "nonsense"})
-    assert {k: sn.options()[k] for k in ("time", "repeats")} == {"time": "date", "repeats": "newest"}
+    await sn.save({}, {"time": "date", "style": "nonsense", "repeats": "all"})
+    assert {k: sn.options()[k] for k in ("time", "style")} == {"time": "date", "style": "short"}
+    assert "repeats" not in sn.options()
     await sn.save({})  # wording saved alone keeps the options
     assert sn.options()["time"] == "date"
     sn._options.clear()
     await sn.load()
-    assert {k: sn.options()[k] for k in ("time", "repeats")} == {"time": "date", "repeats": "newest"}
+    assert {k: sn.options()[k] for k in ("time", "style")} == {"time": "date", "style": "short"}
     await sn.save({}, {})  # back to the defaults for the other tests
 
 

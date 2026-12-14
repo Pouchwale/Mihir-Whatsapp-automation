@@ -8,7 +8,7 @@ import re
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from ..services import share_links
+from ..services import share_links, url_guard
 from .orders_base import FetchResult, matched_columns
 from .parsers import detect_format, parse_explained
 
@@ -133,7 +133,7 @@ class HttpSource:
         if offset is not None:
             url = url.copy_set_param("offset", str(offset))
         try:
-            async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=120, follow_redirects=True, event_hooks=url_guard.HOOKS) as client:
                 r = await client.request(s.orders_api_method, url, headers=headers, **body_arg)
         except httpx.HTTPError as e:
             raise OrdersApiError(str(e)) from e

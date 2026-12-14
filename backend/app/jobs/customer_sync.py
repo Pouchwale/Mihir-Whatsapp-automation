@@ -20,7 +20,7 @@ from ..adapters.parsers import excel_table
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Customer, SyncRun, utcnow
-from ..services import alerts, backup, share_links
+from ..services import alerts, backup, share_links, url_guard
 from ..utils.phone import normalize_phone
 
 log = structlog.get_logger(__name__)
@@ -60,7 +60,7 @@ async def _download_url(s) -> tuple[bytes, str]:
     target = httpx.URL(url)
     if params:
         target = target.copy_merge_params(params)
-    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=120, follow_redirects=True, event_hooks=url_guard.HOOKS) as client:
         r = await client.get(target, headers=headers)
     if r.status_code >= 400:
         raise RuntimeError(f"download failed with {r.status_code}: {r.text[:200]}")

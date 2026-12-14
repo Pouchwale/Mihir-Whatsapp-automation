@@ -105,7 +105,7 @@ export default function Overview() {
       {msg && <div className="rounded-lg bg-slate-100 text-sm px-3 py-2">{msg}</div>}
 
       {/* ---- who wrote in, and who answered them ---- */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
         <Pick label="Customers who wrote in" value={t.people} sub={`${t.messages_in} in · ${t.messages_out} out`}
           on={!filters.answered && !filters.handover} onClick={() => set({ answered: "", handover: "", known: "", delivered: "", problems: "" })} />
         <Pick label="Bot handled it alone" value={t.bot_only} sub="no person, no workflow"
@@ -118,8 +118,6 @@ export default function Overview() {
           on={filters.delivered === "yes"} onClick={() => set({ delivered: filters.delivered === "yes" ? "" : "yes" })} />
         <Pick label="Hit a problem" value={t.problems} sub="not found / not verified" tone={t.problems ? "amber" : undefined}
           on={filters.problems === "yes"} onClick={() => set({ problems: filters.problems === "yes" ? "" : "yes" })} />
-      </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
         <Pick label="Not in your customer list" value={t.unknown_numbers} sub={`${t.signed_up} signed up in a workflow`}
           on={filters.known === "no"} onClick={() => set({ known: filters.known === "no" ? "" : "no" })} />
         <Pick label="With a person right now" value={t.with_person_now} sub="bot is quiet for these"
@@ -128,7 +126,7 @@ export default function Overview() {
         <Stat label="Active sessions" value={c.active_sessions} sub={`within ${ins.data.session_timeout_min} min`} />
         <Stat label="Customers on file" value={c.customers} sub={`sync ${ago(h.last_customer_sync)}`} />
         <button type="button" onClick={() => setShowOrders(true)} title="See which source each order came from"
-          className="text-left rounded-xl transition hover:ring-2 hover:ring-slate-200">
+          className="h-full text-left rounded-xl transition hover:ring-2 hover:ring-slate-200">
           <Stat label="Orders cached" value={c.orders} sub={`${c.distinct_so} SO · ${ago(h.orders_fetched_at)} · by source ›`} tone={h.orders_stale ? "amber" : undefined} />
         </button>
       </div>
@@ -361,7 +359,7 @@ function Pick({ label, value, sub, tone, on, onClick }: {
   if (!onClick) return inner;
   return (
     <button type="button" onClick={onClick} aria-pressed={!!on} title={`Show only these in the list below`}
-      className={`text-left rounded-xl transition ${on ? "ring-2 ring-brand-500" : "hover:ring-2 hover:ring-slate-200"}`}>
+      className={`h-full text-left rounded-xl transition ${on ? "ring-2 ring-brand-500" : "hover:ring-2 hover:ring-slate-200"}`}>
       {inner}
     </button>
   );

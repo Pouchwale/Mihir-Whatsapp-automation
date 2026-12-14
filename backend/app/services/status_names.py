@@ -31,12 +31,13 @@ _names: dict[str, dict[str, str]] = {}
 # How the status is put together, chosen on the Status wording page:
 #   time    - "datetime" (6 Dec 2026, 4:56 PM), "date" (6 Dec 2026), "off" (no date) or "custom": the
 #             owner's own line per language, with the blanks {status}, {date} and {time}
-#   repeats - "newest": an item listed more than once is told once, by its newest dated row; "all": every row
+#   style   - how an order reads wherever a workflow step uses Order display: "short" (SO 34544 - Wait) or
+#             "detailed" (SO, item, description and status on their own lines)
 #   date    - how every date reads, in statuses and {sys.date}: "text" (6 Dec 2026), "slash" (06/12/2026),
 #             "dash" (06-12-2026) or "custom": the owner's own, with {d} {dd} {mm} {mon} {month} {yyyy} {yy}
-OPTIONS = {"time": ("datetime", "date", "off", "custom"), "repeats": ("newest", "all"),
+OPTIONS = {"time": ("datetime", "date", "off", "custom"), "style": ("short", "detailed"),
            "date": ("text", "slash", "dash", "custom")}
-DEFAULT_OPTIONS = {"time": "datetime", "repeats": "newest", "date": "text"}
+DEFAULT_OPTIONS = {"time": "datetime", "style": "short", "date": "text"}
 DEFAULT_DATE_FORMAT = "{d} {mon} {yyyy}"
 _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
                 "October", "November", "December")
@@ -177,10 +178,7 @@ def now_date() -> str:
 def newest_per_item(rows: list) -> list:
     """One row per item code (or per SO when there is no item code) when PPC's own times say which is
     current: the same line can appear again for a later job, and the customer should hear where it
-    stands now, once. Rows without a time cannot be ranked, so they are all kept. With the "all" option
-    every row is kept."""
-    if _options.get("repeats") == "all":
-        return list(rows)
+    stands now, once. Rows without a time cannot be ranked, so they are all kept."""
     out: list = []
     seen: dict[tuple[str, str], int] = {}  # key -> index in out of the dated row kept for it
     for r in rows:
@@ -281,3 +279,96 @@ async def seen(db) -> list[dict]:
         example.setdefault(key, raw)
     return [{"key": k, "lines": n, "example": example[k], "default": tidy(k), "hidden": k in (_options.get("hidden") or ())}
             for k, n in counts.most_common()]
+
+
+# ---------------- Order display: how an order reads in workflow steps that follow it ----------------
+_STATUS_WORD = {"en": "Status", "hi": "स्टेटस", "gu": "સ્ટેટસ"}
+NL = chr(10)
+
+
+def _get(row, field: str) -> str:
+    v = row.get(field) if isinstance(row, dict) else getattr(row, field, "")
+    return " ".join(str(v or "").split())
+
+
+def row_title(row, per_item: bool, with_so: bool = False) -> str:
+    """A list row's title: the item code when the list has one row per item, else the SO. An item that
+    is in more than one of the customer's orders (`with_so`) also names its SO, or the rows would read
+    the same and only one could ever be picked."""
+    fg, so = _get(row, "fg_item_code"), _get(row, "so_no")
+    if per_item and fg:
+        return f"SO {so} · {fg}" if with_so and so else fg
+    return f"SO {so}"
+
+
+def row_description(row, per_item: bool) -> str:
+    """The smaller line under a list row. The status is already the worded one (find_rows)."""
+    status = _get(row, "real_status")
+    if _options.get("style") != "detailed":
+        return status
+    desc = _get(row, "fg_description") if per_item else _get(row, "fg_item_code")
+    # status first: WhatsApp cuts this line at 72 characters, and the status is what they came for
+    return f"{status} · {desc}" if desc and status else (desc or status)
+
+
+def list_line(row, per_item: bool) -> str:
+    """One line of {orders_list}."""
+    so, fg, status = _get(row, "so_no"), _get(row, "fg_item_code"), _get(row, "real_status")
+    head = f"SO {so}"
+    if per_item and fg:
+        head += f" · {fg}"
+    if _options.get("style") == "detailed":
+        extra = _get(row, "fg_description") if per_item else fg
+        if extra:
+            head += f" ({extra})"
+    return f"{head}: {status}" if status else head
+
+
+def _bold_lines(text: str) -> str:
+    """WhatsApp bold stops at a line break, so each line gets its own pair."""
+    return NL.join(f"*{t.strip()}*" if t.strip() else t for t in text.split(NL))
+
+
+def order_reply(so: str, items: str, po: str, desc: str, status: str, lang: str = "en") -> str:
+    """{answer_reply}: a checked order as the customer reads it, in the chosen style. Empty parts are
+    left out, never shown as a bare "PO" or "()"."""
+    lang = lang if lang in LANGS else "en"
+    one_item = bool(items) and "," not in items
+    several = NL in status
+    # no SO when the rows span several orders: each status line then names its own SO
+    head = (f"SO {so}" + (f" · {items}" if one_item else "")) if so else (items if one_item else "")
+    if _options.get("style") != "detailed":
+        if not head:
+            return status
+        if several:
+            return f"*{head}*{NL}{status}"
+        return f"*{head}* - {status}" if status else f"*{head}*"
+    lines = [f"*{head}*"] if head else []
+    if po:
+        lines.append(f"PO {po}")
+    if desc and one_item:
+        lines.append(desc)
+    word = _STATUS_WORD.get(lang, _STATUS_WORD["en"])
+    if several:
+        lines += [f"{word}:", _bold_lines(status)]
+    elif status:
+        lines.append(f"{word}: *{status}*")
+    return NL.join(lines)
+
+
+def with_options(chosen: dict | None):
+    """Use these (unsaved) choices for a moment - for the preview on the Order display page. The caller
+    must not await while they are in place: one process serves everyone."""
+    class _Swap:
+        def __enter__(self):
+            self.saved = options()
+            if chosen is not None:
+                _options.clear()
+                _options.update(_clean_options(chosen))
+            return self
+
+        def __exit__(self, *exc):
+            _options.clear()
+            _options.update(self.saved)
+            return False
+    return _Swap()
