@@ -201,6 +201,13 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
         return await _facility_pick(node, state, value, live)
     typed = (text or "").strip()
     choices_kind = kind in ("buttons", "list", "data_list")
+    typed_row: dict[str, str] | None = None
+    if not ok and typed and kind == "data_list":
+        # WhatsApp shows 10 rows, and the list says "Not listed? Type your SO number": a typed number
+        # is checked against all of this customer's orders, not only the rows that fitted.
+        typed_row = await _typed_pick(node, state, typed, lookup)
+        if typed_row is not None:
+            port, value, ok = "next", typed_row.pop("value"), True
     if not ok and typed and choices_kind and graph.next_of(str(node["id"]), "default"):
         # WATI's "default" route: the customer typed instead of tapping, and the owner said where
         # that should go. Their words are kept, like any other answer.
@@ -214,8 +221,8 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
         if picked:
             port, value, ok, understood_by_ai = option_port(picked), picked, True, True
 
-    row: dict[str, str] | None = None
-    if ok and port == "next" and kind == "data_list":
+    row: dict[str, str] | None = typed_row
+    if ok and port == "next" and kind == "data_list" and typed_row is None:
         row, value, ok = await _picked(node, state, value, lookup)
         if not ok:
             port = "invalid"
@@ -973,9 +980,9 @@ def _facility_rows(spec: dict, state: RunState) -> list[dict]:
         if len(inside) == 1:
             rows.append(_facility_row(inside[0]))  # one facility: no sub-menu to open
         elif inside:
-            rows.append({"value": f"@group:{g}", "label": dict(label),
-                         "description": {lg: menus._cut(", ".join(text_of(e["label"], lg) for e in inside),
-                                                        menus.ROW_DESC_MAX) for lg in LANGS}})
+            # no line under a group's name: WhatsApp repeats it in the customer's own bubble when they
+            # tap ("My orders / Order status, All my orders"), and the next message lists them anyway
+            rows.append({"value": f"@group:{g}", "label": dict(label)})
     if rows:  # the owner's own rows (Change language, ...) only beside at least one facility
         rows += [o for o in (spec.get("options") or []) if isinstance(o, dict)]
     return rows[:menus.LIST_ROWS_MAX]
@@ -1151,6 +1158,34 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
             str(row.get("so_no") or ""), str(row.get("fg_item_code") or ""), str(row.get("po_no") or ""),
             str(row.get("fg_description") or ""), str(row.get("real_status") or ""), state.language)
     return row, title, True
+
+
+async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[str, str] | None:
+    """A number the customer typed for a list of their own orders, when it is not one of the rows
+    shown: the row it names, checked in their data (never another company's), or None."""
+    spec = node.get("input") or {}
+    got = state.data.get(str(spec.get("from") or "")) or {}
+    if lookup is None or str(got.get("source") or "") != "orders":
+        return None
+    if not any(ch.isdigit() for ch in typed) or len(typed.split()) > 3:
+        return None  # a sentence ("what are your prices"), not a number: nothing to look up
+    # a list of one order's items takes an item code; a list of orders an SO, PO or item code
+    sources = ("fg",) if got.get("group") == "line" else ("so", "po", "fg")
+    for source in sources:
+        fresh = await lookup({"type": "lookup", "source": source}, typed[:60])
+        if fresh is None:
+            continue
+        fresh = {str(k): str(v) for k, v in fresh.items()}
+        shown_sos = {str(r.get("so_no") or "") for r in got.get("rows") or [] if isinstance(r, dict)}
+        if source == "fg" and got.get("group") == "line" and fresh.get("so", "") not in shown_sos:
+            return None  # an item of another order, not of the one whose items are listed
+        items = fresh.get("items", "")
+        row = {"so_no": fresh.get("so", ""), "po_no": fresh.get("po", ""),
+               "fg_item_code": items if items and "," not in items else "", **fresh}
+        row["real_status"] = fresh.get("status", "")
+        row.setdefault("value", typed)
+        return row
+    return None
 
 
 def _clean_data(raw) -> dict[str, dict]:

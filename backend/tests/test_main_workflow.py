@@ -88,6 +88,8 @@ async def test_a_customer_sees_the_groups_opens_one_goes_back_and_checks_an_orde
     menu = await tap(SHREE, "English")
     assert menu.replies == [MENU]
     assert titles(menu) == TOP_CUSTOMER
+    group = next(i for i in menu.options["items"] if i["title"] == "My orders")
+    assert not group.get("description")  # WhatsApp would repeat it in the customer's bubble on a tap
     orders = await tap(SHREE, "My orders")
     assert orders.replies == ["*My orders*\nChoose an option:"]
     assert titles(orders) == ["Order status", "All my orders", "Invoice / statement", "Raise a complaint", BACK]
