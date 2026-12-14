@@ -205,7 +205,10 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
     if not ok and typed and kind == "data_list":
         # WhatsApp shows 10 rows, and the list says "Not listed? Type your SO number": a typed number
         # is checked against all of this customer's orders, not only the rows that fitted.
-        typed_row = await _typed_pick(node, state, typed, lookup)
+        picked = await _typed_pick(node, state, typed, lookup)
+        if isinstance(picked, list):  # an item code that is on several of their orders
+            return await _which_order(graph, node, state, picked, fetch, live, data)
+        typed_row = picked
         if typed_row is not None:
             port, value, ok = "next", typed_row.pop("value"), True
     if not ok and typed and choices_kind and graph.next_of(str(node["id"]), "default"):
@@ -933,7 +936,10 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
             # "SO 45240" is how people write one.
             # Only a code this row alone has: in a list of one order's items the SO is on every row,
             # and typing it must not pick the first item.
-            codes = [str(row.get(f) or "") for f in ("so_no", "po_no", "fg_item_code", "customer_code")]
+            # On a list of orders an item code is looked up instead (_typed_pick): it may be on
+            # several orders, and it answers the item list that follows.
+            fields = ("so_no", "po_no", "fg_item_code", "customer_code") if per_item else ("so_no", "po_no", "customer_code")
+            codes = [str(row.get(f) or "") for f in fields]
             synonyms = [c for c in codes if c and c != title and code_rows.get(norm_trigger(c)) == 1]
             if row.get("so_no") and code_rows.get(norm_trigger(str(row["so_no"]))) == 1:
                 synonyms.append(f"SO {row['so_no']}")
@@ -1159,7 +1165,10 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     source = by_field.get(title_field, "so")
     key = str(row.get(title_field if title_field in by_field else "so_no") or "")
     if str(got.get("source") or "") == "orders" and lookup is not None and key:
-        fresh = await lookup({"type": "lookup", "source": source}, key)
+        rule = {"type": "lookup", "source": source}
+        if source == "fg" and row.get("so_no"):
+            rule["so"] = str(row["so_no"])  # this order's line, not the same item on another order
+        fresh = await lookup(rule, key)
         if fresh is None:
             return None, title, False
         fresh = dict(fresh)
@@ -1173,35 +1182,78 @@ async def _picked(node: dict, state: RunState, title: str, lookup) -> tuple[dict
     return row, title, True
 
 
-async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[str, str] | None:
+async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[str, str] | list[dict] | None:
     """A number the customer typed for a list of their own orders, when it is not one of the rows
-    shown: the row it names, checked in their data (never another company's), or None."""
+    shown: the row it names, checked in their data (never another company's), or None. An item code
+    that is on several of their orders gives one row per order instead, to ask which one."""
     spec = node.get("input") or {}
     got = state.data.get(str(spec.get("from") or "")) or {}
     if lookup is None or not _typed_code_for(node, state, typed):
         return None
+    line = got.get("group") == "line"
+    shown_sos = list(dict.fromkeys(str(r.get("so_no") or "") for r in got.get("rows") or [] if isinstance(r, dict)))
     # a list of one order's items takes an item code; a list of orders an SO, PO or item code
-    sources = ("fg",) if got.get("group") == "line" else ("so", "po", "fg")
-    for source in sources:
-        fresh = await lookup({"type": "lookup", "source": source}, typed[:60])
+    for source in ("fg",) if line else ("so", "po", "fg"):
+        rule = {"type": "lookup", "source": source}
+        if line and len(shown_sos) == 1:
+            rule["so"] = shown_sos[0]  # the items of this order only
+        fresh = await lookup(rule, typed[:60])
         if fresh is None:
             continue
         fresh = {str(k): str(v) for k, v in fresh.items()}
-        if source == "fg" and got.get("group") != "line" and "," not in fresh.get("items", ","):
-            state.vars[TYPED_ITEM] = fresh["items"]  # the item list that follows answers itself
-        shown_sos = {str(r.get("so_no") or "") for r in got.get("rows") or [] if isinstance(r, dict)}
-        if source == "fg" and got.get("group") == "line" and fresh.get("so", "") not in shown_sos:
+        if line and fresh.get("so", "") not in shown_sos:
             return None  # an item of another order, not of the one whose items are listed
-        items = fresh.get("items", "")
-        row = {"so_no": fresh.get("so", ""), "po_no": fresh.get("po", ""),
-               "fg_item_code": items if items and "," not in items else "",
-               "fg_description": fresh.get("description", ""), **fresh}
-        row["real_status"] = fresh.get("status", "")
-        # the answer is the row's own title (the SO for a list of orders), whatever was typed - a PO
-        # or an item code - so the next step finds that order
-        row["value"] = row.get(str(spec.get("title_field") or "")) or fresh.get("value") or typed
-        return row
+        sos = [s.strip() for s in fresh.get("sos", "").split(",") if s.strip()]
+        if source == "fg" and not line and len(sos) > 1:
+            rows = []
+            for so in sos[:menus.LIST_ROWS_MAX]:
+                one = await lookup({**rule, "so": so}, typed[:60])
+                if one is not None:
+                    rows.append(_typed_row(spec, {str(k): str(v) for k, v in one.items()}, typed))
+            if len(rows) > 1:
+                return rows
+            fresh = {str(k): str(v) for k, v in (await lookup({**rule, "so": sos[0]}, typed[:60]) or fresh).items()}
+        if source == "fg" and not line and "," not in fresh.get("items", ","):
+            state.vars[TYPED_ITEM] = fresh["items"]  # the item list that follows answers itself
+        return _typed_row(spec, fresh, typed)
     return None
+
+
+def _typed_row(spec: dict, fresh: dict[str, str], typed: str) -> dict[str, str]:
+    """A list row made from a checked code, as the list itself would have drawn it."""
+    items = fresh.get("items", "")
+    row = {"so_no": fresh.get("so", ""), "po_no": fresh.get("po", ""),
+           "fg_item_code": items if items and "," not in items else "",
+           "fg_description": fresh.get("description", ""), **fresh}
+    row["real_status"] = fresh.get("status", "")
+    # the answer is the row's own title (the SO for a list of orders), whatever was typed - a PO
+    # or an item code - so the next step finds that order
+    row["value"] = row.get(str(spec.get("title_field") or "")) or fresh.get("value") or typed
+    return row
+
+
+# "FG-2001 is in 2 of your orders" - the same item reordered on a newer SO
+WHICH_ORDER = {"en": "*{code}* is in {n} of your orders.",
+               "hi": "*{code}* आपके {n} ऑर्डर में है।",
+               "gu": "*{code}* તમારા {n} ઓર્ડરમાં છે."}
+
+
+async def _which_order(graph: Graph, node: dict, state: RunState, rows: list[dict], fetch, live, data) -> Turn:
+    """The same question again, listing only the orders that have the typed item. Picking one then
+    answers the item list that follows with that item."""
+    spec = node.get("input") or {}
+    key = str(spec.get("from") or "")
+    code = str(rows[0].get("fg_item_code") or "")
+    for r in rows:
+        r.pop("value", None)
+    state.data[key] = {**(state.data.get(key) or {}), "rows": _keep_rows(rows), "total": len(rows)}
+    lead = Message(text=WHICH_ORDER.get(state.language, WHICH_ORDER["en"]).format(code=code, n=len(rows)),
+                   node_id=str(node.get("id") or ""))
+    if live is not None:
+        await live.emit(lead)
+    turn = await _run(graph, state, fetch=fetch, live=live, data=data)
+    state.vars[TYPED_ITEM] = code  # popped by the question just asked; kept for the item list
+    return replace(turn, messages=[lead] + turn.messages)
 
 
 # An item code typed at a list of orders: the order is the answer there, and the next list of that

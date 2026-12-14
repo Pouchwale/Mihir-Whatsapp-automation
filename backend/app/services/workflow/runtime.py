@@ -200,7 +200,8 @@ class _Conv:
 
     async def lookup(self, rule: dict, value: str) -> dict | None:
         """Check an answer against the business's data, for this customer only."""
-        return await data_lookup.find(self.db, self.phone, str(rule.get("source") or ""), value)
+        return await data_lookup.find(self.db, self.phone, str(rule.get("source") or ""), value,
+                                      so=str(rule.get("so") or ""))
 
     async def rows(self, spec: dict, state) -> list[dict] | None:
         """What a Find-in-your-data step asked for - this customer's own orders, nobody else's. Also

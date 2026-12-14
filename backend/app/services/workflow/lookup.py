@@ -27,9 +27,12 @@ async def _lang(db, phone: str) -> str:
     return (s.language if s is not None else "") or "en"
 
 
-async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None:
+async def find(db, phone: str, source: str, value: str, so: str = "") -> dict[str, str] | None:
     """What the answer refers to, or None when it is not this customer's. The dict's "value" is the
-    code as the business writes it; the rest are saved beside the answer ({order_status}, ...)."""
+    code as the business writes it; the rest are saved beside the answer ({order_status}, ...).
+
+    `so` keeps an item code to that one order: the same item reordered is on a newer SO too, and a
+    customer who picked it inside one order asked about that order only."""
     if source not in LOOKUP_SOURCES or not phone:
         return None
     customer = await find_customer(db, phone)
@@ -52,6 +55,8 @@ async def find(db, phone: str, source: str, value: str) -> dict[str, str] | None
     if source == "fg":
         code = parsed.fg_code or bare or said
         rows = filter_fg(await customer_orders(db, customer, listed_only=True), code)
+        if so:
+            rows = [r for r in rows if _norm(r.so_no) == _norm(so)]
         return _describe(rows, rows[0].fg_item_code or code, await _lang(db, phone)) if rows else None
 
     # customer_code: the code on file for THIS number, so it proves who is writing
@@ -80,6 +85,7 @@ def _describe(rows, value, lang: str = "en") -> dict[str, str]:
     desc = (getattr(rows[0], "fg_description", "") or "") if len(items) == 1 else ""
     return {"value": str(value), "status": status, "so": so, "po": po, "items": ", ".join(items), "count": str(len(rows)),
             "description": desc,
+            "sos": ", ".join(sorted({r.so_no for r in rows if r.so_no}, key=so_sort_key)),  # newest first
             "reply": status_names.order_reply("" if several_sos else so, ", ".join(items), po, desc, status, lang)}
 
 

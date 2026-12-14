@@ -103,3 +103,41 @@ async def test_as_they_come_still_keeps_the_newest_ten(many):  # noqa: F811
     assert len(as_is) == 12 and {r["fg_item_code"] for r in as_is[:10]} == {r["fg_item_code"] for r in newest[:10]}
     assert [r["fg_item_code"] for r in as_is[:10]] == [f"FGL-{i:02d}" for i in range(10)]  # in the order they came
     assert all("_when" not in r for r in as_is)
+
+
+@pytest.fixture
+async def reordered():
+    """FG-2001 is on Mehta Foods' SO 45240 and, reordered, on SO 46005 too."""
+    async with session_scope() as db:
+        db.add(OrderCache(so_no="46005", fg_item_code="FG-2001", fg_description="Spice pouch 250g, matt", po_no="PO-NEW",
+                          customer_name=CUSTOMER_NAME[MEHTA], real_status="Printing|2026-12-13T05:00:00Z", is_test=True))
+    yield
+    async with session_scope() as db:
+        await db.execute(delete(OrderCache).where(OrderCache.so_no == "46005"))
+
+
+async def test_an_item_picked_in_one_order_shows_that_order_only(main, reordered):  # noqa: F811
+    await _to_order_list(MEHTA)
+    await tap(MEHTA, "45240")
+    got = _said(await tap(MEHTA, "FG-2001"))
+    assert "SO 45240 · FG-2001" in got and "Ready for Dispatch" in got
+    assert "46005" not in got and "Printing" not in got
+
+
+async def test_an_item_on_two_orders_asks_which_then_answers_it(main, reordered):  # noqa: F811
+    await _to_order_list(MEHTA)
+    ask = await send(MEHTA, "fg-2001")
+    assert ask.replies[0] == "*FG-2001* is in 2 of your orders."
+    assert titles(ask) == ["46005", "45240"]                    # only those, newest first
+    got = _said(await tap(MEHTA, "45240"))                      # straight to the item, no "which item?"
+    assert "SO 45240 · FG-2001" in got and "Ready for Dispatch" in got and "Which item" not in got
+    await _to_order_list(MEHTA)
+    await send(MEHTA, "FG-2001")
+    got = _said(await tap(MEHTA, "46005"))
+    assert "SO 46005 · FG-2001" in got and "Printing" in got and "45240" not in got
+
+
+async def test_an_item_on_one_order_still_goes_straight_to_it(main, reordered):  # noqa: F811
+    await _to_order_list(MEHTA)
+    got = _said(await send(MEHTA, "FG-2002"))
+    assert "SO 45240 · FG-2002" in got and "your orders" not in got

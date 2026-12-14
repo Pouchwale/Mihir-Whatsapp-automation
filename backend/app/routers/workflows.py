@@ -437,7 +437,7 @@ async def simulate(key: str, body: SimulateIn):
                    "date": status_names.now_date()}
 
         async def check(rule: dict, value: str) -> dict | None:
-            return await data_lookup.find(db, phone, str(rule.get("source") or ""), value)
+            return await data_lookup.find(db, phone, str(rule.get("source") or ""), value, so=str(rule.get("so") or ""))
 
         async def rows(spec: dict, state) -> list[dict] | None:
             if spec.get("source") == schema.FACILITIES_SOURCE:  # every published facility, as a test number sees it
