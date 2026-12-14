@@ -108,7 +108,14 @@ async def find_rows(db, phone: str, spec: dict) -> list[dict[str, str]] | None:
     for r in kept:
         if "_status_text" in r:
             r["real_status"] = r.pop("_status_text")  # what the customer reads
-    return _sorted(kept, str(spec.get("sort") or "newest"))
+    try:
+        limit = int(spec.get("limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    out = _sorted(kept, str(spec.get("sort") or "newest"), limit)
+    for r in out:
+        r.pop("_when", None)
+    return out
 
 
 async def _matching(db, customer, spec: dict) -> list:
@@ -149,7 +156,8 @@ def _group(rows: list, how: str, lang: str = "en") -> list[dict[str, str]]:
     step's filters; _status_text is the worded one put in its place afterwards (find_rows)."""
     rows = status_names.newest_per_item(rows)
     if how == "line":
-        return [{**_project(r), "_status_text": status_names.with_time(r.real_status, lang)} for r in rows]
+        return [{**_project(r), "_status_text": status_names.with_time(r.real_status, lang), "_when": _when(r)}
+                for r in rows]
     by_so: dict[str, list] = {}
     for r in rows:
         by_so.setdefault(r.so_no, []).append(r)
@@ -162,8 +170,15 @@ def _group(rows: list, how: str, lang: str = "en") -> list[dict[str, str]]:
         row["fg_item_code"] = ", ".join(items)
         row["real_status"] = statuses[0] if len(statuses) == 1 else "; ".join(statuses[:3])
         row["_status_text"] = worded[0] if len(worded) == 1 else "; ".join(worded[:3])
+        row["_when"] = max(_when(x) for x in lines)
         out.append(row)
     return out
+
+
+def _when(row) -> str:
+    """When this line last moved, from PPC's own time in the status ("" when it has none)."""
+    t = status_names.stamp(getattr(row, "real_status", None))
+    return t.isoformat() if t else ""
 
 
 def _passes(row: dict, filters) -> bool:
@@ -182,9 +197,19 @@ def _passes(row: dict, filters) -> bool:
     return True
 
 
-def _sorted(rows: list[dict[str, str]], how: str) -> list[dict[str, str]]:
-    """Newest first by SO number - the same order the order-status bot lists orders in."""
+def _sorted(rows: list[dict[str, str]], how: str, limit: int = 0) -> list[dict[str, str]]:
+    """Newest first: the highest SO number (the order-status bot's order), and within one order the
+    item that moved last. WhatsApp shows 10, so whatever the order, the ones cut are the oldest:
+    "as they come" keeps the newest `limit` rows in the order they came, the rest after them."""
+    newest = _newest_first(rows)
     if how == "as_is":
-        return rows
-    out = sorted(rows, key=lambda r: so_sort_key(str(r.get("so_no") or "")))
-    return out if how == "newest" else list(reversed(out))
+        if not limit or len(rows) <= limit:
+            return rows
+        keep = {id(r) for r in newest[:limit]}
+        return [r for r in rows if id(r) in keep] + [r for r in rows if id(r) not in keep]
+    return newest if how == "newest" else list(reversed(newest))
+
+
+def _newest_first(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    by_time = sorted(rows, key=lambda r: str(r.get("_when") or ""), reverse=True)  # undated last, in file order
+    return sorted(by_time, key=lambda r: so_sort_key(str(r.get("so_no") or "")))

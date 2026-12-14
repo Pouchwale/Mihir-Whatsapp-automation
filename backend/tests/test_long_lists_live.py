@@ -19,7 +19,8 @@ pytestmark = pytest.mark.asyncio
 async def many():
     """Gujarat Polymers: SO 45250 grows to 12 items. Mehta Foods: 11 more orders, 12 in all."""
     rows = [OrderCache(so_no="45250", fg_item_code=f"FGL-{i:02d}", fg_description=f"Pouch {i}", po_no="PO-GUJ",
-                       customer_name=CUSTOMER_NAME[GUJ], real_status=f"Stage {i}", is_test=True) for i in range(10)]
+                       customer_name=CUSTOMER_NAME[GUJ], real_status=f"Stage {i}|2026-12-{i + 1:02d}T05:00:00Z", is_test=True)
+            for i in range(10)]  # FGL-09 moved last; the two older items (FG-3001/2) have no time
     rows += [OrderCache(so_no=str(46000 + i), fg_item_code=f"FGM-{i:02d}", fg_description="Label", po_no=f"PM-{i}",
                         customer_name=CUSTOMER_NAME[MEHTA], real_status=f"Step {i}", is_test=True) for i in range(11)]
     async with session_scope() as db:
@@ -43,9 +44,9 @@ def _said(r) -> str:
 async def test_an_item_code_past_the_ten_shown_gets_its_status(main, many):  # noqa: F811
     items = await _to_order_list(GUJ)                     # one order: straight to its 12 items
     shown = titles(items)
-    assert len(shown) == 10 and "FGL-09" not in shown
-    got = _said(await send(GUJ, "fgl-09"))                # typed, in small letters
-    assert "SO 45250 · FGL-09" in got and "Pouch 9" in got and "Stage 9" in got
+    assert shown == [f"FGL-{i:02d}" for i in range(9, -1, -1)]   # the 10 that moved last, newest first
+    got = _said(await send(GUJ, "fg-3002"))               # one that did not fit, typed in small letters
+    assert "SO 45250 · FG-3002" in got and "Anything else?" in got
 
 
 async def test_typing_the_order_at_its_item_list_does_not_pick_the_first_item(main, many):  # noqa: F811
@@ -75,3 +76,30 @@ async def test_someone_elses_code_or_a_sentence_is_asked_again(main, many):  # n
     for typed in ("FGL-05", "99999", "what are your prices"):  # FGL-05 is Gujarat Polymers'
         await _to_order_list(MEHTA)
         assert _said(await send(MEHTA, typed)) == "Which order would you like the status of?", typed
+
+
+async def test_the_newest_orders_are_listed_first(main, many):  # noqa: F811
+    first = await _to_order_list(MEHTA)
+    assert titles(first) == [str(46000 + i) for i in range(10, 0, -1)]   # 46010 ... 46001; 46000 and 45240 cut
+
+
+async def test_all_my_orders_shows_the_newest_ten_lines_and_says_so(main, many):  # noqa: F811
+    await send(MEHTA, "hi")
+    await tap(MEHTA, "English")
+    await tap(MEHTA, "My orders")
+    got = _said(await tap(MEHTA, "All my orders"))
+    lines = [x for x in got.split("\n") if x.startswith("SO ")]
+    assert [x.split(" ·")[0] for x in lines] == [f"SO {46000 + i}" for i in range(10, 0, -1)]
+    assert "latest 10 of 14" in got
+
+
+async def test_as_they_come_still_keeps_the_newest_ten(many):  # noqa: F811
+    from app.db import session_scope as scope
+    from app.services.workflow import lookup
+    spec = {"source": "orders", "find": "so", "match": "45250", "group": "line", "limit": 10}
+    async with scope() as db:
+        as_is = await lookup.find_rows(db, GUJ, {**spec, "sort": "as_is"})
+        newest = await lookup.find_rows(db, GUJ, {**spec, "sort": "newest"})
+    assert len(as_is) == 12 and {r["fg_item_code"] for r in as_is[:10]} == {r["fg_item_code"] for r in newest[:10]}
+    assert [r["fg_item_code"] for r in as_is[:10]] == [f"FGL-{i:02d}" for i in range(10)]  # in the order they came
+    assert all("_when" not in r for r in as_is)

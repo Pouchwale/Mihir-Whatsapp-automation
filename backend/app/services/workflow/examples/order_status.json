@@ -99,7 +99,7 @@
    "find": "so",
    "match": "{so}",
    "group": "line",
-   "sort": "as_is",
+   "sort": "newest",
    "limit": 10,
    "store": "items",
    "list_line": "{fg_item_code} - {real_status}",
