@@ -1,6 +1,12 @@
 """DB-backed inbound queue worker. No Redis. Survives restarts.
 
 Claim is a single UPDATE that only succeeds for one worker, portable across MySQL and SQLite.
+
+Several customers are answered at the same time (`queue_workers`, default 8): most of the time per
+message is spent waiting for WATI, so one worker would make the 1000th customer of a busy minute wait
+for the 999 before them. ONE customer's messages are still handled one after another, in order: a
+message is not taken while an earlier one from the same number is being handled, because both would
+read and write the same conversation step.
 """
 from __future__ import annotations
 
@@ -23,18 +29,27 @@ log = structlog.get_logger(__name__)
 
 wake = asyncio.Event()
 _stop = asyncio.Event()
+_claim_lock = asyncio.Lock()  # claims in this process one at a time: the "busy number" check stays true
 MAX_ATTEMPTS = 3
 STUCK_AFTER = timedelta(minutes=5)
 RETRY_AFTER = timedelta(seconds=20)  # x the attempt number: WhatsApp gets a moment to come back
 
 
 async def _claim() -> InboundQueue | None:
-    """Take the oldest waiting item. The conditional UPDATE is the lock: only the process whose
-    UPDATE actually changed a row owns that id, so two workers can never claim the same message."""
+    """Take the oldest waiting item of a number that has nothing being handled right now. The
+    conditional UPDATE is the lock: only the worker whose UPDATE actually changed a row owns that id,
+    so two workers can never claim the same message."""
+    async with _claim_lock:
+        return await _claim_one()
+
+
+async def _claim_one() -> InboundQueue | None:
     for _ in range(5):  # a lost race just means someone else took that one; try the next
         async with session_scope() as db:
             ready = or_(InboundQueue.hold_until.is_(None), InboundQueue.hold_until <= utcnow())
-            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued", ready)
+            busy = select(InboundQueue.phone_e164).where(InboundQueue.status == "processing").scalar_subquery()
+            row_id = await db.scalar(select(InboundQueue.id).where(InboundQueue.status == "queued", ready,
+                                                                   InboundQueue.phone_e164.not_in(busy))
                                      .order_by(InboundQueue.id).limit(1))
             if row_id is None:
                 return None
@@ -150,10 +165,16 @@ async def _recover_stuck() -> None:
         )
 
 
-async def run_forever() -> None:
-    log.info("queue_worker_started")
-    await _recover_stuck()
-    last_recover = utcnow()
+def worker_count() -> int:
+    """How many customers are answered at once. SQLite (local use) allows one writer at a time, so
+    it keeps a single worker; a real database takes the setting."""
+    s = get_settings()
+    if s.database_url.startswith("sqlite"):
+        return 1
+    return max(1, min(int(s.queue_workers or 1), 32))
+
+
+async def _worker(n: int) -> None:
     while not _stop.is_set():
         try:
             item = await _claim()
@@ -163,16 +184,43 @@ async def run_forever() -> None:
                 except asyncio.TimeoutError:
                     pass
                 wake.clear()
-                if utcnow() - last_recover > timedelta(minutes=1):
-                    await _recover_stuck()
-                    last_recover = utcnow()
                 continue
+            wake.set()  # there may be more waiting: let an idle worker look too
             await _process(item)
         except asyncio.CancelledError:
             break
         except Exception as e:  # noqa: BLE001
-            log.error("queue_worker_loop_error", error=str(e))
+            log.error("queue_worker_loop_error", worker=n, error=str(e))
             await asyncio.sleep(1)
+
+
+async def _recover_every_minute() -> None:
+    while not _stop.is_set():
+        try:
+            await asyncio.wait_for(_stop.wait(), timeout=60)
+        except asyncio.TimeoutError:
+            pass
+        if _stop.is_set():
+            break
+        try:
+            await _recover_stuck()
+        except Exception as e:  # noqa: BLE001
+            log.error("queue_recover_failed", error=str(e))
+
+
+async def run_forever() -> None:
+    n = worker_count()
+    log.info("queue_worker_started", workers=n)
+    await _recover_stuck()
+    tasks = [asyncio.create_task(_worker(i)) for i in range(n)] + [asyncio.create_task(_recover_every_minute())]
+    try:
+        await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     log.info("queue_worker_stopped")
 
 

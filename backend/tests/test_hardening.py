@@ -339,8 +339,8 @@ async def _get(item_id: int) -> InboundQueue:
 @pytest.mark.asyncio
 async def test_claim_hands_each_message_to_one_worker_only(clean_sessions):
     async with session_scope() as db:
-        for _ in range(3):
-            db.add(InboundQueue(message_log_id=None, phone_e164=SHREE, payload="{}"))
+        for phone in (SHREE, "919000000201", "919000000202"):  # three customers: one number waits its turn
+            db.add(InboundQueue(message_log_id=None, phone_e164=phone, payload="{}"))
     claimed = [await queue_worker._claim() for _ in range(4)]
     ids = [c.id for c in claimed if c]
     assert len(ids) == 3 and len(set(ids)) == 3  # each exactly once, then nothing left

@@ -26,7 +26,8 @@ def get_engine():
         if s.database_url.startswith("sqlite"):
             kwargs = {"connect_args": {"timeout": 30}}
         else:
-            kwargs.update({"pool_recycle": 1800, "pool_size": 5, "max_overflow": 10})
+            # room for the queue workers (QUEUE_WORKERS) plus the dashboard; Render Postgres allows 100
+            kwargs.update({"pool_recycle": 1800, "pool_size": 10, "max_overflow": 20})
             if s.db_needs_ssl:
                 # A managed Postgres reached over the public internet requires TLS. asyncpg takes it
                 # as a connect argument, not the `sslmode=` query parameter psycopg uses.

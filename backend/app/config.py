@@ -172,6 +172,7 @@ class Settings(BaseSettings):
     rate_limit_msgs: int = 20
     rate_limit_window_min: int = 10
     # One customer message may never block the queue for longer than this.
+    queue_workers: int = 8  # customers answered at the same time (SQLite: always 1)
     queue_item_timeout_sec: int = 150  # one WhatsApp send with its retries can take ~65 s; a fallback doubles it
     # Flood protection on the public webhook, per calling IP per 10 seconds.
     webhook_max_per_10s: int = 120
