@@ -202,6 +202,10 @@ class Settings(BaseSettings):
     otp_channel: Literal["whatsapp", "email"] = "whatsapp"
     otp_template_name: str = ""
     otp_template_param: str = "1"  # the template's parameter that carries the code
+    # Where emailed sign-in codes go, comma-separated, e.g. "ai@pouchwale.com, it@pouchwale.com".
+    # Empty = each person's own email. Set here (.env / Render) only, never from the dashboard, so no
+    # admin can send other people's codes to an inbox of their choosing.
+    otp_email_to: str = ""
 
     # ---- Security ----
     login_max_attempts: int = 5  # wrong passwords / codes in a row before the account locks

@@ -30,7 +30,9 @@ class SecurityHeaders:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        prod = not get_settings().is_dev
+        from .services.preflight import ephemeral_host  # lazy: preflight imports much of the app
+
+        prod = not get_settings().is_dev or bool(ephemeral_host())  # a hosted server is always https
         path = scope.get("path", "")
 
         async def send_wrapper(message):

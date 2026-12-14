@@ -115,9 +115,10 @@ app = FastAPI(
     title="WhatsApp Order Status Bot",
     version=VERSION,
     lifespan=lifespan,
-    docs_url="/docs" if _startup.is_dev else None,
+    # on a hosted server never, even in dev mode: a public map of every admin endpoint helps only an attacker
+    docs_url="/docs" if _startup.is_dev and not preflight.ephemeral_host() else None,
     redoc_url=None,
-    openapi_url="/openapi.json" if _startup.is_dev else None,
+    openapi_url="/openapi.json" if _startup.is_dev and not preflight.ephemeral_host() else None,
 )
 if _startup.is_dev:
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
@@ -166,6 +167,12 @@ if STATIC_DIR.exists():
             hashed = path.startswith("assets/")
             return FileResponse(candidate, headers={
                 "Cache-Control": "public, max-age=31536000, immutable" if hashed else "no-cache"})
+        if "." in path.rsplit("/", 1)[-1]:
+            # a file that is not there (/admin/.env, an old build's script): say so, rather than answer
+            # 200 with the dashboard page, which scanners report as an exposed file
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404)
         # The page itself names the current build's files, so it must never come from a stale cache:
         # after a deploy the old files are gone and a cached page would load a blank dashboard.
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})

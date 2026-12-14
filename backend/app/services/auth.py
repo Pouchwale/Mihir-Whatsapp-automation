@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -197,15 +198,26 @@ async def _deliver_code(user: User, code: str, purpose: str) -> str:
         except Exception as e:  # noqa: BLE001 - fall through to email
             errors.append(f"WhatsApp: {e}")
             log.warning("otp_whatsapp_failed", user=user.username, error=str(e))
-    if user.email and not mailer.configured(s):
-        problem = await mailer.send(user.email, f"Your sign-in code: {code}",
-                                    f"Your one-time code to {what} on the PouchWale order bot is:\n\n    {code}\n\n"
-                                    "It works once and expires in 5 minutes. If you did not ask for it, someone has "
-                                    "your password - change it now and tell the owner.", topic="security")
-        if not problem:
+    to = otp_emails(s) or ([user.email] if user.email else [])
+    if to and not mailer.configured(s):
+        # a shared inbox gets everyone's codes: say whose this one is
+        who = f" for {user.name} ({user.username})" if otp_emails(s) else ""
+        problems = []
+        for addr in to:
+            problem = await mailer.send(addr, f"Your sign-in code: {code}",
+                                        f"The one-time code{who} to {what} on the PouchWale order bot is:\n\n    {code}\n\n"
+                                        "It works once and expires in 5 minutes. If nobody asked for it, someone has "
+                                        "this person's password - change it now and tell the owner.", topic="security")
+            if problem:
+                problems.append(f"{addr}: {problem}")
+        if len(problems) < len(to):  # reached at least one inbox
             return "email"
-        errors.append(f"Email: {problem}")
-    if s.is_dev:
+        errors.append("Email: " + "; ".join(problems))
+    from .preflight import ephemeral_host  # lazy: preflight reads many modules
+
+    # Development only, on your own PC. On a hosted server the log is read by more people than the owner
+    # (and kept), so a code written there is a second factor anyone with log access can use.
+    if s.is_dev and not ephemeral_host():
         log.warning("otp_dev_console", user=user.username, code=code, note="development only - set up WhatsApp or email")
         return "console"
     raise AuthError("Could not send your code: " + ("; ".join(errors) or
@@ -227,7 +239,10 @@ async def start_challenge(db, user: User, purpose: str) -> tuple[str, str]:
     if ch.channel == "console":
         _last_codes[cid] = code
     await activity.record("auth", "code_sent", target=user.username, detail={"purpose": purpose, "channel": ch.channel})
-    where = {"whatsapp": f"WhatsApp {_mask_phone(user.phone)}", "email": _mask_email(user.email),
+    shared = otp_emails()
+    email_to = (_mask_email(shared[0]) + (f" and {len(shared) - 1} more" if len(shared) > 1 else "")) if shared \
+        else _mask_email(user.email)
+    where = {"whatsapp": f"WhatsApp {_mask_phone(user.phone)}", "email": email_to,
              "console": "the server log (development mode)"}[ch.channel]
     return cid, where
 
@@ -256,6 +271,12 @@ async def check_challenge(db, challenge_id: str, code: str, purpose: str) -> Use
 
 def _mask_phone(p: str | None) -> str:
     return f"…{p[-4:]}" if p else ""
+
+
+def otp_emails(s=None) -> list[str]:
+    """OTP_EMAIL_TO as a list of addresses (comma, semicolon or space separated)."""
+    raw = (s or get_settings()).otp_email_to or ""
+    return list(dict.fromkeys(a for a in re.split(r"[,;\s]+", raw) if "@" in a))
 
 
 def _mask_email(e: str | None) -> str:
