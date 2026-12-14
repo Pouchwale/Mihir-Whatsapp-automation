@@ -482,7 +482,9 @@ class WatiClient:
         channel = get_settings().wati_channel_number.strip()
         if channel:
             body["channel_number"] = channel
-        return await self._act(phone, "template_send", {"template": name, "params": params}, "POST",
+        # a sign-in code must not reach the outbox every admin can read on the dashboard
+        shown = {k: "••••••" for k in params} if broadcast == "admin-otp" else params
+        return await self._act(phone, "template_send", {"template": name, "params": shown}, "POST",
                                "/api/v1/sendTemplateMessage", params={"whatsappNumber": phone}, json=body)
 
     async def send_file_url(self, phone: str, url: str, caption: str = "", media_type: str = "image") -> dict:
@@ -503,8 +505,19 @@ class WatiClient:
             problem = check_url(url)
             if problem:
                 raise WatiRejected(problem)
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            # Redirects are followed by hand, each new address checked like the first: a public link
+            # that answers "go to 10.x / 169.254.x" must not fetch that internal address.
+            async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
                 got = await client.get(url)
+                hops = 0
+                while got.is_redirect:
+                    hops += 1
+                    nxt = str(got.next_request.url) if got.next_request else ""
+                    problem = ("the file link redirected too many times" if hops > 5 else
+                               check_url(nxt) if nxt else "the file link redirected nowhere")
+                    if problem:
+                        raise WatiRejected(problem)
+                    got = await client.get(nxt)
             if got.status_code >= 400:
                 raise WatiRejected(f"the file link answered {got.status_code}")
             if len(got.content) > FILE_MAX_BYTES:

@@ -126,6 +126,48 @@ _F = [
 FIELDS: dict[str, Field] = {f.key: f for f in _F}
 SECRET_KEYS = {f.key for f in _F if f.secret}
 
+# Only the owner may change these: where data is read from and sent to (and with which keys), files
+# on the server, backups, email, and sign-in security. In an admin's hands each one leaked something
+# an admin must not have: a saved key sent to their own server, a file read off the server, the whole
+# database copied to their Drive, the customer list put in the public folder, or weaker sign-in.
+OWNER_ONLY = {
+    "orders_source", "orders_api_url", "orders_api_key", "orders_api_key_in", "orders_api_key_name",
+    "orders_api_method", "orders_api_body", "orders_sql_url", "orders_sql_query", "orders_file_path",
+    "customers_source", "customers_file_path", "customers_url", "customers_url_key", "customers_url_key_in",
+    "customers_url_key_name", "dropbox_app_key", "dropbox_app_secret", "dropbox_refresh_token", "dropbox_file_path",
+    "backup_dir", "gdrive_service_account", "gdrive_folder_id",
+    "mail_provider", "mail_from", "mail_api_key", "smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_security",
+    "otp_channel", "otp_template_name", "otp_template_param",
+    "login_max_attempts", "lockout_minutes", "session_idle_minutes", "session_max_hours",
+}
+# A saved key is only ever sent to the address it was saved for: a Test with a new address and the key
+# box left blank must not carry the saved key to that new address.
+KEY_FOR = {"orders_api_key": "orders_api_url", "customers_url_key": "customers_url"}
+# The local file sources read data files only - never the key file, .env, source code or system files.
+DATA_FILE_TYPES = (".json", ".csv", ".txt", ".tsv", ".xlsx", ".xlsm", ".xls", ".html", ".htm")
+
+
+def owner_changes(values: dict) -> list[str]:
+    """The owner-only settings these form values would change (unchanged ones, and a secret left
+    blank, which means "keep", are not changes)."""
+    cur = current_values()
+    out = []
+    for key, value in (values or {}).items():
+        if key not in OWNER_ONLY or value is None:
+            continue
+        if FIELDS[key].secret:
+            if value != "":
+                out.append(key)
+            continue
+        try:
+            new = _coerce(FIELDS[key], value)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            out.append(key)
+            continue
+        if new != cur.get(key):
+            out.append(key)
+    return out
+
 
 # ---------------- validation ----------------
 def _coerce(f: Field, value: Any) -> Any:
@@ -183,6 +225,17 @@ def validate(values: dict) -> tuple[dict, dict[str, str]]:
             errors["orders_sql_query"] = "a SQL query is required"
         if src == "file" and not str(merged.get("orders_file_path") or "").strip():
             errors["orders_file_path"] = "a file path is required"
+    for key in ("orders_file_path", "customers_file_path"):
+        path = str(clean.get(key) or "").strip()
+        if path and not path.lower().endswith(DATA_FILE_TYPES):
+            errors[key] = "only a data file can be read here (" + ", ".join(DATA_FILE_TYPES) + ")"
+    if str(clean.get("backup_dir") or "").strip():
+        from ..config import BACKEND_DIR, get_settings as _gs
+
+        where = _gs().resolve_path(str(clean["backup_dir"]).strip()).resolve()
+        app_dir = (BACKEND_DIR / "app").resolve()
+        if where == app_dir or app_dir in where.parents:
+            errors["backup_dir"] = "not inside the app's own folder: files there can be served to anyone"
     if "customers_col_contact" in clean and not str(clean["customers_col_contact"] or "").strip():
         errors["customers_col_contact"] = ("the WhatsApp number column is the one that cannot be removed - it is how the "
                                            "bot knows who is writing")
@@ -312,6 +365,11 @@ def draft_settings(draft: dict):
     clean, errors = validate(draft)
     if errors:
         raise ValueError("; ".join(f"{k}: {v}" for k, v in errors.items()))
-    # a secret left blank in the form means "keep the saved one"
-    clean = {k: v for k, v in clean.items() if not (FIELDS[k].secret and v == "")}
-    return get_settings().model_copy(update=clean)
+    # a secret left blank in the form means "keep the saved one" - but only for the address it was saved for
+    cur = current_values()
+    for key, addr in KEY_FOR.items():
+        if clean.get(key, "") == "" and addr in clean and str(clean[addr] or "").strip() != str(cur.get(addr) or "").strip():
+            clean[key] = None  # marked: drop the saved key below
+    update = {k: v for k, v in clean.items() if not (FIELDS[k].secret and v == "")}
+    update = {k: ("" if v is None else v) for k, v in update.items()}
+    return get_settings().model_copy(update=update)

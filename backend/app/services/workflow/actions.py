@@ -91,7 +91,8 @@ def check_url(url: str) -> str:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        # not is_global also covers the carrier-grade range 100.64.0.0/10 that is_private misses
+        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             return (f"{host} resolves to {ip}, which is inside this server's own network. "
                     "Workflows may only call addresses reachable from the public internet.")
     return ""

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -144,6 +145,9 @@ async def send(to: str, subject: str, text: str, *, topic: str | None = None, se
         except Exception as e:  # noqa: BLE001 - the caller decides what a failed email means
             problem = str(e)[:500]
     from . import activity  # the shared background writer (see activity.submit_write)
+
+    # The sent-email list is readable by every admin: a sign-in code in a subject must not be in it.
+    subject = re.sub(r"(code:\s*)\d{4,8}", r"\1••••••", subject, flags=re.IGNORECASE)
 
     async def write() -> None:
         async with session_scope() as db:

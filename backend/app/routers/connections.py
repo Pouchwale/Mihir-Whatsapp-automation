@@ -5,7 +5,7 @@ Passwords are encrypted at rest and never sent back to the browser.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..security import require_stepup
 from pydantic import BaseModel
@@ -14,6 +14,7 @@ from ..config import DEFAULT_COLUMN_MAP, get_settings
 from ..jobs import customer_sync, order_refresh, scheduler
 from ..services import backup
 from ..services import settings_store as store
+from ..models import User
 from .admin import require_admin
 
 router = APIRouter(prefix="/admin/api/connections", dependencies=[Depends(require_admin)])
@@ -51,9 +52,22 @@ def _backup_view() -> dict:
             "error": state.error, "keep": get_settings().backup_keep, "files": backup.recent(20)}
 
 
+def _owner_only(user: User | None, values: dict) -> None:
+    """Admins may tune columns, filters and timings, but not where data comes from or goes to, files
+    on the server, backups, email or sign-in security (see settings_store.OWNER_ONLY). That holds for
+    the Test buttons too: a test is a fetch with these values, keys included."""
+    if user is None or user.role == "owner":
+        return
+    keys = store.owner_changes(values)
+    if keys:
+        raise HTTPException(403, "Only the owner can change these settings: " + ", ".join(sorted(keys)))
+
+
 @router.put("")
-async def save_connections(body: ValuesIn):
+async def save_connections(body: ValuesIn, user: User | None = Depends(require_admin)):
     from ..services import activity, alerts
+
+    _owner_only(user, body.values)
 
     before = store.current_values()
     errors = await store.save(body.values)
@@ -77,15 +91,18 @@ async def save_connections(body: ValuesIn):
 
 
 @router.post("/reset", dependencies=[Depends(require_stepup("reset_settings"))])
-async def reset_connections(body: ResetIn):
+async def reset_connections(body: ResetIn, user: User | None = Depends(require_admin)):
+    if user is not None and user.role != "owner" and (not body.keys or set(body.keys) & store.OWNER_ONLY):
+        raise HTTPException(403, "Only the owner can reset data sources, backups, email or sign-in settings.")
     await store.reset(body.keys or None)
     scheduler.reschedule()
     return {"ok": True, "fields": await store.public_view()}
 
 
 @router.post("/orders/test")
-async def test_orders(body: ValuesIn):
+async def test_orders(body: ValuesIn, user: User | None = Depends(require_admin)):
     """Try the order connection with the values currently in the form (nothing is saved)."""
+    _owner_only(user, body.values)
     try:
         draft = store.draft_settings(body.values)
     except ValueError as e:
@@ -96,8 +113,9 @@ async def test_orders(body: ValuesIn):
 
 
 @router.post("/customers/test")
-async def test_customers(body: ValuesIn):
+async def test_customers(body: ValuesIn, user: User | None = Depends(require_admin)):
     """Try the customer Excel connection with the values currently in the form (nothing is saved)."""
+    _owner_only(user, body.values)
     try:
         draft = store.draft_settings(body.values)
     except ValueError as e:
