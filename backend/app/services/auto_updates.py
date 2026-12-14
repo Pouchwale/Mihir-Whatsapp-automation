@@ -477,7 +477,46 @@ async def recent(db, limit: int = 200, status: str = "", statuses: tuple[str, ..
         q = q.where(OrderUpdate.status == status)
     if statuses:
         q = q.where(OrderUpdate.status.in_(statuses))
-    rows = (await db.execute(q)).scalars().all()
+    return await _describe((await db.execute(q)).scalars().all(), db)
+
+
+LOG_SCAN_MAX = 5000  # the log is searched over its newest 5000 matching lines
+
+
+async def search(db, *, q: str = "", statuses: tuple[str, ...] = (), change: str = "", date_from: str = "",
+                 date_to: str = "", limit: int = 50, offset: int = 0) -> dict:
+    """The Latest updates log, filtered: words to find (SO, PO, item, customer, or a value it changed
+    from/to), results, what changed, and India-time dates. Returns one page plus how many there are
+    of each result, so the filter buttons can show their counts."""
+    stmt = select(OrderUpdate).order_by(OrderUpdate.created_at.desc(), OrderUpdate.id.desc()).limit(LOG_SCAN_MAX)
+    for word in q.split()[:6]:
+        like = f"%{word.replace('%', '').replace('_', '')}%"
+        stmt = stmt.where(OrderUpdate.so_no.ilike(like) | OrderUpdate.po_no.ilike(like)
+                          | OrderUpdate.fg_item_code.ilike(like) | OrderUpdate.customer_name.ilike(like)
+                          | OrderUpdate.changes.ilike(like))
+    if change == "new":
+        stmt = stmt.where(OrderUpdate.is_new.is_(True))
+    elif change:
+        stmt = stmt.where(OrderUpdate.changes.like(f'%"field": "{change.replace("%", "")}"%'))
+    for value, end in ((date_from, False), (date_to, True)):
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            continue
+        at = day + timedelta(days=1 if end else 0) - IST  # India midnight, in UTC
+        stmt = stmt.where(OrderUpdate.created_at < at if end else OrderUpdate.created_at >= at)
+    rows = (await db.execute(stmt)).scalars().all()
+    items = await _describe(rows, db)
+    counts: dict[str, int] = {}
+    for i in items:  # "failed" is only known once the WhatsApp results are read, so count after
+        counts[i["status"]] = counts.get(i["status"], 0) + 1
+    if statuses:
+        items = [i for i in items if i["status"] in statuses]
+    return {"items": items[offset:offset + limit], "total": len(items), "counts": counts,
+            "capped": len(rows) >= LOG_SCAN_MAX}
+
+
+async def _describe(rows, db) -> list[dict]:
     results: dict[int, list[dict]] = {}
     for bid in {r.broadcast_id for r in rows if r.broadcast_id}:
         b = await db.get(TemplateBroadcast, bid)

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Save, Send, Trash2 } from "lucide-react";
-import { api, autoUpdates, type AutoUpdateConfig, type AutoUpdateItem, type WaFields } from "../api";
+import { api, autoUpdates, type AutoUpdateConfig, type AutoUpdateItem, type UpdateLogFilter, type WaField, type WaFields } from "../api";
 import { Label } from "../auth";
 import { Badge, Empty, ErrorBox, fmt, usePoll } from "../ui";
 import { TemplateBubble, TemplateSelect, TemplateValues, guessParams, sampleValues } from "../waTemplateParts";
@@ -255,10 +255,7 @@ export default function AutoUpdates() {
       </div>
 
       {/* ---------------- the log ---------------- */}
-      <div className="card space-y-3">
-        <div className="font-display font-black uppercase text-lg leading-none">Latest updates</div>
-        {items.length === 0 ? <Empty>No order changes yet.</Empty> : <UpdateTable items={items} />}
-      </div>
+      <UpdateLog fields={watchable} anything={items.length > 0} />
     </div>
   );
 }
@@ -347,6 +344,102 @@ function UpdateTable({ items, ticked, onTick }: {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const NO_FILTER: UpdateLogFilter = { q: "", status: [], change: "", from: "", to: "" };
+const PAGE = 50;
+
+/** India-time date, n days back, as the date inputs want it (yyyy-mm-dd). */
+function istDay(back = 0): string {
+  return new Date(Date.now() + 5.5 * 3600e3 - back * 86400e3).toISOString().slice(0, 10);
+}
+
+/** Latest updates, with filters: find (SO, PO, item, customer or a stage), result, what changed, dates. */
+function UpdateLog({ fields, anything }: { fields: WaField[]; anything: boolean }) {
+  const [f, setF] = useState<UpdateLogFilter>(NO_FILTER);
+  const [typed, setTyped] = useState("");
+  const [shown, setShown] = useState(PAGE);
+  const [got, setGot] = useState<{ items: AutoUpdateItem[]; total: number; counts: Record<string, number>; capped: boolean } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q: typed.trim() })), 300); return () => clearTimeout(t); }, [typed]);
+  useEffect(() => { const id = setInterval(() => setTick((n) => n + 1), 10000); return () => clearInterval(id); }, []);
+  useEffect(() => setShown(PAGE), [f]);
+  useEffect(() => {
+    let current = true;
+    autoUpdates.log(f, 0, shown).then((r) => { if (current) { setGot(r); setErr(null); } })
+      .catch((e) => { if (current) setErr((e as Error).message); });
+    return () => { current = false; };
+  }, [f, shown, tick]);
+
+  const set = (p: Partial<UpdateLogFilter>) => setF((x) => ({ ...x, ...p }));
+  const filtered = JSON.stringify({ ...f, q: typed.trim() }) !== JSON.stringify(NO_FILTER);
+  const counts = got?.counts ?? {};
+  const all = Object.values(counts).reduce((a, b) => a + b, 0);
+  const toggle = (s: string) => set({ status: f.status.includes(s) ? f.status.filter((x) => x !== s) : [...f.status, s] });
+  const range = (back: number | null) => set(back === null ? { from: "", to: "" } : { from: istDay(back), to: istDay(0) });
+  const rangeOn = (back: number | null) => back === null ? !f.from && !f.to : f.from === istDay(back) && f.to === istDay(0);
+  const order = Object.keys(STATUS) as AutoUpdateItem["status"][];
+
+  return (
+    <div className="card space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="font-display font-black uppercase text-lg leading-none">Latest updates</div>
+        {got && <span className="text-xs font-semibold text-slate-600">{got.total} {filtered ? "matching" : "in all"}{got.capped ? " (newest 5000 searched)" : ""}</span>}
+        {filtered && <button className="btn-ghost text-xs ml-auto" onClick={() => { setTyped(""); setF(NO_FILTER); }}>Clear filters</button>}
+      </div>
+
+      <div className="rounded-xl border-2 border-ink/15 bg-slate-50 p-3 space-y-3">
+        <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-extrabold uppercase tracking-[0.04em] text-slate-600">Find</span>
+            <input className="input w-full" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Find updates"
+              placeholder="SO, PO, item code, customer or a stage (e.g. Pouching)" />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] font-extrabold uppercase tracking-[0.04em] text-slate-600">What changed</span>
+            <select className="input w-full" value={f.change} onChange={(e) => set({ change: e.target.value })} aria-label="What changed">
+              <option value="">Anything</option>
+              {fields.map((w) => <option key={w.key} value={w.key}>{w.label}</option>)}
+              <option value="new">A new order line</option>
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-[0.04em] text-slate-600 mr-1">When</span>
+          {([["Today", 0], ["7 days", 6], ["30 days", 29], ["All time", null]] as [string, number | null][]).map(([label, back]) => (
+            <button key={label} type="button" onClick={() => range(back)}
+              className={`btn !h-8 text-xs ${rangeOn(back) ? "bg-brand-600 text-white border-brand-600" : "bg-white"}`}>{label}</button>
+          ))}
+          <input type="date" className="input !h-8 text-xs" value={f.from} max={f.to || undefined} aria-label="From date" onChange={(e) => set({ from: e.target.value })} />
+          <span className="text-xs text-slate-500">to</span>
+          <input type="date" className="input !h-8 text-xs" value={f.to} min={f.from || undefined} aria-label="To date" onChange={(e) => set({ to: e.target.value })} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-[0.04em] text-slate-600 mr-1">Result</span>
+          <button type="button" onClick={() => set({ status: [] })}
+            className={`btn !h-8 text-xs ${f.status.length === 0 ? "bg-ink text-white" : "bg-white"}`}>All <span className="opacity-70">{all}</span></button>
+          {order.filter((s) => counts[s] || f.status.includes(s)).map((s) => (
+            <button key={s} type="button" onClick={() => toggle(s)} aria-pressed={f.status.includes(s)}
+              className={`btn !h-8 text-xs normal-case ${f.status.includes(s) ? "bg-ink text-white" : "bg-white"}`}>
+              {STATUS[s].label} <span className="opacity-70">{counts[s] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <ErrorBox msg={err} />
+      {!got ? <Empty>Loading…</Empty>
+        : got.items.length === 0 ? <Empty>{filtered ? "Nothing matches these filters." : anything ? "Loading…" : "No order changes yet."}</Empty>
+        : <UpdateTable items={got.items} />}
+      {got && got.items.length < got.total && (
+        <div className="flex items-center justify-center gap-3 pt-1">
+          <span className="text-xs text-slate-600">Showing {got.items.length} of {got.total}</span>
+          <button className="btn-ghost text-xs" onClick={() => setShown((n) => n + PAGE)}>Show {Math.min(PAGE, got.total - got.items.length)} more</button>
+        </div>
+      )}
     </div>
   );
 }

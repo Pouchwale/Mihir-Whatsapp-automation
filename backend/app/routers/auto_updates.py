@@ -1,13 +1,14 @@
 """Order auto-updates (services/auto_updates.py): settings, the log, and held updates.
 
   GET  /admin/api/auto-updates            settings, what can be watched, the latest updates
+  GET  /admin/api/auto-updates/log        the log, filtered and paged (?q=&status=a,b&change=&from=&to=&offset=)
   PUT  /admin/api/auto-updates            save settings
   POST /admin/api/auto-updates/send       send waiting updates now (held, or queued for the daily send) {ids}
   POST /admin/api/auto-updates/discard    discard waiting updates {ids}
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +50,15 @@ async def overview(status: str = "", db: AsyncSession = Depends(get_db)):
     waiting = await auto_updates.recent(db, limit=2000, statuses=auto_updates.WAITING)
     return {"config": auto_updates.config(), "watchable": auto_updates.watchable(), "held": held or 0,
             "queued": queued or 0, "waiting": waiting, "items": await auto_updates.recent(db, status=status)}
+
+
+@router.get("/log")
+async def log(q: str = "", status: str = "", change: str = "", date_from: str = Query("", alias="from"),
+              date_to: str = Query("", alias="to"), limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
+              db: AsyncSession = Depends(get_db)):
+    statuses = tuple(s for s in status.split(",") if s)
+    return await auto_updates.search(db, q=q[:100], statuses=statuses, change=change[:40], date_from=date_from,
+                                     date_to=date_to, limit=limit, offset=offset)
 
 
 @router.put("")

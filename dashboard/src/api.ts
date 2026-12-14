@@ -495,7 +495,13 @@ export const autoUpdates = {
     "/auto-updates", { method: "PUT", body: JSON.stringify(c) }),
   send: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
   discard: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/discard", { method: "POST", body: JSON.stringify({ ids }) }),
+  log: (f: UpdateLogFilter, offset = 0, limit = 50) => {
+    const p = new URLSearchParams({ q: f.q, status: f.status.join(","), change: f.change, from: f.from, to: f.to,
+      offset: String(offset), limit: String(limit) });
+    return req<{ items: AutoUpdateItem[]; total: number; counts: Record<string, number>; capped: boolean }>(`/auto-updates/log?${p}`);
+  },
 };
+export type UpdateLogFilter = { q: string; status: string[]; change: string; from: string; to: string };
 export type StatusWording = Partial<Record<"en" | "hi" | "gu", string>>;
 export type StatusSeen = { key: string; lines: number; example: string; default: string };
 /** How a status is put together: with its date and time, the date only, or no date; and whether an
