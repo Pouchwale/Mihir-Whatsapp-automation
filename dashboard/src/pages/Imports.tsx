@@ -723,8 +723,8 @@ function History() {
         <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">All</option><option value="customers">Customers</option><option value="orders">Orders</option>
         </select>
-        <div className="ml-auto flex items-center gap-2">
-          <input ref={file} type="file" accept=".xlsx,.xls" className="text-sm" />
+        <div className="ml-auto flex flex-wrap items-center gap-2 min-w-0">
+          <input ref={file} type="file" accept=".xlsx,.xls" className="text-sm max-w-full" aria-label="Excel file to upload" />
           <button className="btn-primary" disabled={busy} onClick={upload}>{busy ? "Importing…" : "Upload an Excel once"}</button>
         </div>
       </div>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Catalog, CatalogLabel, CatalogTemplate, Lang, MenuOptions, TestSendResult } from "./api";
 import MenuPreview from "./MenuPreview";
-import { Badge, fmt } from "./ui";
+import { Badge, fmt, useUnsavedGuard } from "./ui";
 
 const LANGS: Lang[] = ["en", "hi", "gu"];
 const PHONE_KEY = "test_send_phone";
@@ -92,6 +92,7 @@ export default function MessageEditor({ kind, item, catalog, onSaved }: Props) {
   const maxLen = tpl ? tpl.max_len : lbl!.max_len;
   const textDirty = LANGS.some((l) => texts[l] !== baseline[l]);
   const buttonsDirty = !!tpl && JSON.stringify(buttons) !== JSON.stringify(tpl.buttons);
+  useUnsavedGuard(textDirty || buttonsDirty);
   const opts = useMemo(() => (tpl ? previewOptions(catalog, tpl.menu, buttons, lang) : null), [catalog, tpl, buttons, lang]);
 
   const insert = (ph: string) => {

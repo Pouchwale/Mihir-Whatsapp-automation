@@ -24,7 +24,12 @@ export default function Simulator() {
   useEffect(() => {
     if (!phone && customers.data && customers.data.length) setPhone(customers.data[0].phone);
   }, [customers.data, phone]);
-  useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth" }); }, [log]);
+  // Scroll only the chat box. scrollIntoView would also scroll the page, moving the quick-input
+  // buttons under the mouse after every reply.
+  useEffect(() => {
+    const box = bottom.current?.parentElement;
+    if (box) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+  }, [log]);
 
   const send = async (t: string, type: "text" | "audio" = "text", selection?: Selection) => {
     if (!phone) return;
@@ -98,6 +103,13 @@ Continue?`)) return;
               <div><b>SO numbers that match byte-exactly:</b> {cust.so_numbers.length ? cust.so_numbers.join(", ") : "none"}</div>
             </div>
           )}
+          {/* Quick inputs sit above the session details: those grow once a chat starts and would
+              push the buttons down under the mouse. */}
+          <div className="text-sm font-medium">Quick inputs (typed)</div>
+          <div className="flex flex-wrap gap-1">
+            {QUICK.map((q) => <button key={q} className="btn-ghost text-xs" disabled={busy} onClick={() => send(q)}>{q}</button>)}
+            <button className="btn-ghost text-xs" disabled={busy} onClick={() => send("", "audio")}>🎤 voice note (fixture)</button>
+          </div>
           <div className="text-sm font-medium">Session</div>
           {session ? (
             <div className="text-xs grid grid-cols-2 gap-1">
@@ -110,14 +122,9 @@ Continue?`)) return;
             </div>
           ) : <div className="text-xs text-slate-500">no session yet</div>}
           <button className="btn-ghost w-full justify-center" onClick={async () => { if (phone) { await api.resetSession(phone); setSession(null); setLog([]); } }}>Reset session & clear</button>
-          <div className="text-sm font-medium">Quick inputs (typed)</div>
-          <div className="flex flex-wrap gap-1">
-            {QUICK.map((q) => <button key={q} className="btn-ghost text-xs" disabled={busy} onClick={() => send(q)}>{q}</button>)}
-            <button className="btn-ghost text-xs" disabled={busy} onClick={() => send("", "audio")}>🎤 voice note (fixture)</button>
-          </div>
         </div>
-        <div className="card lg:col-span-2 flex flex-col" style={{ minHeight: 520 }}>
-          <div className="flex-1 overflow-auto space-y-2 p-2 bg-[#efeae2] rounded-lg">
+        <div className="card lg:col-span-2 flex flex-col h-[75vh] min-h-[520px]">
+          <div className="flex-1 min-h-0 overflow-auto space-y-2 p-2 bg-[#efeae2] rounded-lg">
             {log.length === 0 && <div className="text-center text-sm text-slate-500 pt-24">Say "hi" to start — the bot greets, asks for the language, then shows the main menu.</div>}
             {log.map((b, i) => (
               <div key={i} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm shadow-sm ${b.dir === "in" ? "bg-[#d9fdd3] ml-auto" : "bg-white"}`}>

@@ -4,6 +4,11 @@ import { api, SessionDetail, type HandoverInfo, type TeamMember } from "./api";
 import MenuPreview from "./MenuPreview";
 import { Badge, Empty, OUTCOME_TONE, STEP_TONE, ago, fmt, usePoll } from "./ui";
 
+const FACT_LABELS: Record<string, string> = {
+  step: "Step", so_no: "SO number", fg_code: "Item code", po_no: "PO number", pending: "Waiting for",
+  attempts: "Tries", language: "Language", lang_chosen: "Language picked", updated_at: "Last update",
+};
+
 /* The conversation window and the people around it. Shared on purpose: Live sessions and Overview
    must open the SAME chat, with the same hand-over buttons - two copies would drift, and an agent
    would find that "Give to someone else" works on one page and not the other. */
@@ -45,7 +50,8 @@ export function ChatPanel({ phone, held, onClose, onAssign, onChanged }: {
   }, [onClose]);
   // Newest message in view, as a chat should open - not scrolled to a conversation's beginning.
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
+    const box = bottom.current?.parentElement;  // only the message list, never the page behind
+    if (box) box.scrollTop = box.scrollHeight;
   }, [detail.data?.messages.length]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -78,6 +84,12 @@ export function ChatPanel({ phone, held, onClose, onAssign, onChanged }: {
   const session = detail.data?.session ?? null;
   const facts = Object.entries(session ?? {})
     .filter(([k, v]) => !["phone", "customer_name"].includes(k) && v !== null && v !== "");
+  // Plain names and India-time dates rather than raw database fields and UTC timestamps.
+  const factLabel = (k: string) => FACT_LABELS[k] ?? k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  const factValue = (k: string, v: unknown) =>
+    typeof v === "boolean" ? (v ? "yes" : "no")
+      : k.endsWith("_at") && typeof v === "string" ? `${fmt(v)} (${ago(v)})`
+      : String(v);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 md:p-8" onClick={onClose}>
@@ -160,8 +172,8 @@ export function ChatPanel({ phone, held, onClose, onAssign, onChanged }: {
               <div className="space-y-1.5">
                 {facts.map(([k, v]) => (
                   <div key={k} className="rounded bg-slate-50 p-1.5 text-xs">
-                    <div className="text-slate-400">{k}</div>
-                    <div className="font-mono break-all">{String(v)}</div>
+                    <div className="text-slate-400">{factLabel(k)}</div>
+                    <div className="font-mono break-all">{factValue(k, v)}</div>
                   </div>
                 ))}
               </div>

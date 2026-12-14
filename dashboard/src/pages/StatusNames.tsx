@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Save } from "lucide-react";
 import { statusNames, type OrderPreview, type StatusOptions, type StatusSeen, type StatusWording } from "../api";
-import { Empty, ErrorBox, usePoll } from "../ui";
+import { Empty, ErrorBox, usePoll, useUnsavedGuard } from "../ui";
 
 const LANGS: { key: "en" | "hi" | "gu"; label: string }[] = [
   { key: "en", label: "English" },
@@ -39,6 +39,7 @@ export default function StatusNames() {
   }, [data, names, q]);
 
   const dirty = JSON.stringify(names) !== JSON.stringify(data?.names ?? {}) || JSON.stringify(opts) !== JSON.stringify(data?.options ?? DEFAULT_OPTS);
+  useUnsavedGuard(dirty);
   const hidden = new Set(opts.hidden ?? []);
   const setShown = (keys: string[], show: boolean) => {
     const next = new Set(hidden);
@@ -146,7 +147,7 @@ export default function StatusNames() {
         <Preview names={names} opts={opts} />
       </div>
       <div className="card space-y-2">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="font-medium">Stages</div>
           <span className="text-xs text-slate-500">
             {everyKey.filter((k) => !hidden.has(k)).length} of {everyKey.length} shown · switch a stage off below to keep it to yourselves
@@ -165,10 +166,10 @@ export default function StatusNames() {
           ))}
         </div>
       </div>
-      <div className="flex gap-2 items-center">
-        <input className="input w-64" placeholder="Search statuses" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="flex flex-wrap gap-2 items-center">
+        <input className="input w-full sm:w-64" aria-label="Search statuses" placeholder="Search statuses" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="text-xs text-slate-400 ml-auto">Status not in the table yet?</span>
-        <input className="input w-48 font-mono" placeholder="e.g. DISPATCHED" value={extra} onChange={(e) => setExtra(e.target.value)}
+        <input className="input flex-1 min-w-0 sm:flex-none sm:w-48 font-mono" aria-label="Status to add" placeholder="e.g. DISPATCHED" value={extra} onChange={(e) => setExtra(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && addKey()} />
         <button className="btn-ghost" onClick={addKey}>Add</button>
       </div>

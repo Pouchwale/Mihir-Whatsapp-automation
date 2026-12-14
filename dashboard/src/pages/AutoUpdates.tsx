@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Check, Save, Send, Trash2 } from "lucide-react";
 import { api, autoUpdates, type AutoUpdateConfig, type AutoUpdateItem, type UpdateLogFilter, type WaField, type WaFields } from "../api";
 import { Label } from "../auth";
-import { Badge, Empty, ErrorBox, fmt, usePoll } from "../ui";
+import { Badge, Empty, ErrorBox, fmt, usePoll, useUnsavedGuard } from "../ui";
 import { TemplateBubble, TemplateSelect, TemplateValues, guessParams, sampleValues } from "../waTemplateParts";
 
 const STATUS: Record<AutoUpdateItem["status"], { label: string; tone: string }> = {
@@ -38,6 +38,7 @@ export default function AutoUpdates() {
   const tpl = cfg ? templates.find((t) => t.name === cfg.template && (!cfg.language || t.language === cfg.language))
     ?? templates.find((t) => t.name === cfg.template) ?? null : null;
   const dirty = !!cfg && !!saved && JSON.stringify(cfg) !== JSON.stringify(saved);
+  useUnsavedGuard(dirty);
   const items = data.data?.items ?? [];
   const waiting = data.data?.waiting ?? [];
   const held = waiting.filter((i) => i.status === "held");

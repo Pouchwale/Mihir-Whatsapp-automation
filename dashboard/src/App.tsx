@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
   Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
 import { ChangePassword, SignIn, StepUpHost } from "./auth";
+import { confirmLeave } from "./ui";
 import logoPink from "./assets/pouchwale-logo-pink.png";
 import ActivityPage from "./pages/Activity";
 import Data from "./pages/Data";
@@ -191,6 +192,18 @@ function BotSwitch() {
 }
 
 function Sidebar({ nav, collapsed, onToggle }: { nav: NavGroup[]; collapsed: boolean; onToggle: () => void }) {
+  // On a short screen the lower groups (Security, Setup) sit below the fold: keep the open page's
+  // link in view, or it hides under the Collapse bar. Only the menu scrolls, never the page.
+  const navRef = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const box = navRef.current;
+    const link = box?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!box || !link) return;
+    const b = box.getBoundingClientRect(), l = link.getBoundingClientRect();
+    if (l.bottom > b.bottom - 8) box.scrollTop += l.bottom - b.bottom + 24;
+    else if (l.top < b.top + 8) box.scrollTop -= b.top - l.top + 24;
+  }, [pathname, collapsed]);
   return (
     <aside className={`${collapsed ? "w-[72px]" : "w-64"} shrink-0 bg-pw-yellow border-r-[3px] border-ink flex flex-col transition-[width] duration-200`}>
       <div className={`h-[72px] shrink-0 flex items-center gap-3 border-b-2 border-ink ${collapsed ? "justify-center" : "px-5"}`}>
@@ -201,7 +214,7 @@ function Sidebar({ nav, collapsed, onToggle }: { nav: NavGroup[]; collapsed: boo
           </div>
         )}
       </div>
-      <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-5">
+      <nav ref={navRef} className="flex-1 overflow-y-auto py-4 px-3 space-y-5">
         {nav.map((g, gi) => (
           <div key={gi}>
             {g.label && !collapsed && <div className="px-3 mb-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-ink/70">{g.label}</div>}
@@ -263,6 +276,7 @@ export default function App() {
     return !c;
   });
   const signOut = async () => {
+    if (!confirmLeave()) return;
     try { await auth.logout(); } catch { /* already gone */ }
     clearKey();
     setUser(null);

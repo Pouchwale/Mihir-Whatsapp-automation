@@ -5,7 +5,7 @@ import {
   Search, Sparkles, TriangleAlert, Undo2, Upload, X, Zap,
 } from "lucide-react";
 import { api, Lang } from "../api";
-import { ago, ErrorBox } from "../ui";
+import { ago, ErrorBox, useUnsavedGuard } from "../ui";
 import Canvas, { DRAG_TYPE, type CanvasApi } from "../workflow/Canvas";
 import Inspector from "../workflow/Inspector";
 import Simulator from "../workflow/Simulator";
@@ -85,13 +85,9 @@ export default function WorkflowEditor() {
     return () => { alive = false; };
   }, [key]);
 
-  // Leaving with an unsaved edit loses it; say so rather than silently dropping it.
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  // Leaving with an unsaved edit loses it; say so rather than silently dropping it - on closing
+  // the tab and on the back arrow / sidebar links (autosave usually wins within a second).
+  useUnsavedGuard(dirty);
 
   const validate = useCallback(async (next: WorkflowDoc) => {
     const seq = ++validateSeq.current;

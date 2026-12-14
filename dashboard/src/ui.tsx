@@ -15,6 +15,59 @@ export function ago(dt: string | null | undefined): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+/** Time left until a moment in the future: "in 4m". `ago` cannot do this - it rounds the future to 0s. */
+export function until(dt: string | null | undefined): string {
+  if (!dt) return "—";
+  const d = new Date(dt.endsWith("Z") || dt.includes("+") ? dt : dt + "Z").getTime();
+  const s = Math.round((d - Date.now()) / 1000);
+  if (isNaN(s)) return "—";
+  if (s <= 0) return "due now";
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.round(s / 60)}m`;
+  if (s < 86400) return `in ${Math.round(s / 3600)}h`;
+  return `in ${Math.round(s / 86400)}d`;
+}
+
+// --- Unsaved edits -------------------------------------------------------------------------
+// Every editor with unsaved changes registers here. While any is registered, closing the tab and
+// clicking a link inside the dashboard both ask first, and in-page switches can call confirmLeave().
+const LEAVE_MSG = "You have changes that are not saved. Leave without saving?";
+const dirtyEditors = new Set<symbol>();
+
+const warnUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+const guardLinks = (e: MouseEvent) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+  if (!a || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
+  if (a.origin !== location.origin) return;
+  if (a.pathname === location.pathname && a.search === location.search) return;
+  if (!window.confirm(LEAVE_MSG)) { e.preventDefault(); e.stopPropagation(); }
+};
+
+/** True when nothing is unsaved, or the user agreed to drop the unsaved changes. */
+export function confirmLeave(): boolean {
+  return dirtyEditors.size === 0 || window.confirm(LEAVE_MSG);
+}
+
+/** Ask before an unsaved edit is lost: on closing/reloading the tab and on any in-app link. */
+export function useUnsavedGuard(dirty: boolean) {
+  useEffect(() => {
+    if (!dirty) return;
+    const id = Symbol("editor");
+    if (dirtyEditors.size === 0) {
+      window.addEventListener("beforeunload", warnUnload);
+      document.addEventListener("click", guardLinks, true);
+    }
+    dirtyEditors.add(id);
+    return () => {
+      dirtyEditors.delete(id);
+      if (dirtyEditors.size === 0) {
+        window.removeEventListener("beforeunload", warnUnload);
+        document.removeEventListener("click", guardLinks, true);
+      }
+    };
+  }, [dirty]);
+}
 
 export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, Connections, Preview } from "../api";
-import { Badge, ErrorBox, fmt, usePoll } from "../ui";
+import { Badge, ErrorBox, fmt, usePoll, useUnsavedGuard } from "../ui";
 
 export default function Settings() {
   const { data, error, reload } = usePoll(() => api.ordersSource(), 0);
@@ -130,6 +130,7 @@ function ConversationCard() {
   const dirty = !!saved && (saved.timeout !== timeout || saved.style !== style || saved.channel !== channel || saved.waba !== waba
     || saved.testNumbers !== testNumbers || saved.handoverHours !== handoverHours
     || saved.repeatLimit !== repeatLimit || saved.repeatAction !== repeatAction || saved.offlineReply !== offlineReply);
+  useUnsavedGuard(dirty);
 
   const save = async () => {
     setBusy(true); setMsg(null); setErrors({});
@@ -264,6 +265,7 @@ function AiCard() {
   const isSet = !!f?.groq_api_key?.is_set;
   const dirty = !!f && (!!newKey.trim() || String(f.ai_builder_model?.value ?? "") !== builderModel
     || String(f.ai_live_model?.value ?? "") !== liveModel || String(f.translate_provider?.value ?? "auto") !== provider);
+  useUnsavedGuard(dirty);
 
   const saveWith = async (values: Record<string, unknown>, done: string) => {
     setBusy(true); setMsg(null);

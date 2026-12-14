@@ -3,7 +3,7 @@ import { api, Catalog, CustomReply, Lang, WatiStatus } from "../api";
 import FlowCanvas from "../FlowCanvas";
 import MenuPreview from "../MenuPreview";
 import MessageEditor, { labelText, previewOptions } from "../MessageEditor";
-import { ErrorBox, usePoll } from "../ui";
+import { confirmLeave, ErrorBox, usePoll, useUnsavedGuard } from "../ui";
 
 const LANGS: Lang[] = ["en", "hi", "gu"];
 
@@ -22,7 +22,9 @@ export default function Templates() {
   const [filter, setFilter] = useState("");
   const editorRef = useRef<HTMLDivElement>(null);
 
+  // Switching message or tab replaces the editor, so an unsaved edit there would vanish: ask first.
   const select = (s: Sel) => {
+    if (sel && (s.kind !== sel.kind || ("key" in s ? s.key : "") !== ("key" in sel ? sel.key : "")) && !confirmLeave()) return;
     setSel(s);
     if (tab === "flow") requestAnimationFrame(() => editorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   };
@@ -51,7 +53,7 @@ export default function Templates() {
 
       <div className="flex flex-wrap gap-1 items-center">
         {([["flow", "Conversation map"], ["all", "All messages"], ["custom", "Custom replies"]] as const).map(([k, label]) => (
-          <button key={k} onClick={() => setTab(k)} className={`btn ${tab === k ? "bg-brand-600 text-white border-brand-600" : "bg-white border-slate-300"}`}>{label}</button>
+          <button key={k} onClick={() => { if (k !== tab && confirmLeave()) setTab(k); }} className={`btn ${tab === k ? "bg-brand-600 text-white border-brand-600" : "bg-white border-slate-300"}`}>{label}</button>
         ))}
         <div className="ml-auto flex items-center gap-1 text-sm">
           <span className="text-slate-500">Showing:</span>
@@ -87,7 +89,7 @@ export default function Templates() {
             <div className="font-medium text-slate-800 mb-1">Messages that are not on the map</div>
             <div className="flex flex-wrap gap-1">
               {data.templates.filter((t) => !t.in_flow).map((t) => (
-                <button key={t.key} className="btn-ghost text-xs" onClick={() => { setTab("all"); select({ kind: "template", key: t.key }); }}>{t.title}</button>
+                <button key={t.key} className="btn-ghost text-xs" onClick={() => { if (!confirmLeave()) return; setTab("all"); setSel({ kind: "template", key: t.key }); }}>{t.title}</button>
               ))}
             </div>
             <div className="text-xs text-slate-500 mt-1">Rare cases and system messages — edit them under “All messages”.</div>
@@ -122,11 +124,11 @@ export default function Templates() {
       {data && tab === "custom" && (
         <div className="grid lg:grid-cols-4 gap-4">
           <div className="card p-2 space-y-1 lg:max-h-[78vh] lg:overflow-auto">
-            <button className="btn-primary w-full justify-center" onClick={() => setSel({ kind: "new-custom" })}>+ New reply</button>
+            <button className="btn-primary w-full justify-center" onClick={() => select({ kind: "new-custom" })}>+ New reply</button>
             {data.custom.length === 0 && <div className="text-xs text-slate-400 px-2 py-2">None yet. Example: a customer asks “timing” and the bot answers your office hours.</div>}
             {data.custom.map((c) => (
               <Item key={c.key} title={c.title} sub={c.triggers.join(", ")} active={sel?.kind === "custom" && sel.key === c.key} edited={false} disabled={!c.enabled}
-                onClick={() => setSel({ kind: "custom", key: c.key })} />
+                onClick={() => select({ kind: "custom", key: c.key })} />
             ))}
           </div>
           <div className="lg:col-span-3 card">
@@ -204,6 +206,12 @@ function CustomEditor({ initial, catalog, lang: initialLang, onSaved, onDeleted 
   const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
   const effectiveKey = initial ? initial.key : key.trim() || slug(title);
   const opts = useMemo(() => previewOptions(catalog, "", buttons, lang), [catalog, buttons, lang]);
+  const dirty = initial
+    ? title !== initial.title || triggers !== initial.triggers.join(", ") || enabled !== initial.enabled
+      || JSON.stringify(buttons) !== JSON.stringify(initial.buttons)
+      || (["en", "hi", "gu"] as const).some((l) => texts[l] !== (initial.texts[l] || ""))
+    : !!(title.trim() || key.trim() || triggers.trim() || texts.en.trim() || texts.hi.trim() || texts.gu.trim());
+  useUnsavedGuard(dirty);
 
   const save = async () => {
     setBusy(true); setMsg(null);

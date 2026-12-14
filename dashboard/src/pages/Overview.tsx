@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type Overview as OverviewData, type ConversationRow, type HandoverInfo, type InsightFilters } from "../api";
 import { AssignBox, ChatPanel, Who } from "../conversation";
-import { Badge, Empty, ErrorBox, OUTCOME_TONE, Stat, ago, fmt, usePoll } from "../ui";
+import { Badge, Empty, ErrorBox, OUTCOME_TONE, Stat, ago, fmt, until, usePoll } from "../ui";
 
 // PouchWale colours: blue = the conversation moving, pink = workflows and people, yellow = waiting on
 // the customer, orange = something went wrong, green = the status reached them, ink greys = routine.
@@ -307,7 +307,7 @@ export default function Overview() {
           {ov.data.jobs.map((j) => (
             <div key={j.id} className="text-xs text-slate-600 flex gap-2 py-0.5">
               <span className="font-mono">{j.id}</span>
-              <span className="ml-auto">{j.next_run ? `next ${ago(j.next_run).replace(" ago", "")}` : "—"}</span>
+              <span className="ml-auto">{j.next_run ? `next ${until(j.next_run)}` : "—"}</span>
             </div>
           ))}
           <div className="font-medium mt-4 mb-1">Integrations</div>
