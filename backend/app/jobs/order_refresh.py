@@ -257,7 +257,10 @@ async def check_stale() -> bool:
         return True
     stale = utcnow() - last > timedelta(minutes=s.orders_stale_minutes)
     if stale:
-        await alerts.notify("Orders cache is stale", f"last fetch {last.isoformat()} (> {s.orders_stale_minutes} min)", level="warning", topic="data_failure")
+        # checked every 5 minutes: once an hour is plenty while it stays stale
+        await alerts.notify_throttled("orders_stale", "Orders cache is stale",
+                                      f"last fetch {last.isoformat()} (> {s.orders_stale_minutes} min)", level="warning",
+                                      min_interval_s=3600, topic="data_failure")
     return stale
 
 

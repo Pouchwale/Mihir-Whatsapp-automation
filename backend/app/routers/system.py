@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db import get_db
 from ..models import ALERT_TOPICS, ActivityLog, AlertRecipient, EmailLog, User
-from ..security import require_admin, stepup_required
+from ..security import require_admin, require_owner, stepup_required
 from ..services import activity, alerts, auth, bot_mode, db_backup, gdrive, mailer, recovery, wati_status
 from ..version import CHANGES, build
 
@@ -324,8 +324,10 @@ async def _restore(data: bytes, label: str) -> dict:
     return result
 
 
+# Owner only: a backup holds the user accounts, so restoring one (above all a file uploaded from
+# anywhere) can change who is owner. An admin must not be able to promote themselves that way.
 @router.post("/backups/restore")
-async def restore_from_drive(body: RestoreIn, request: Request, user: User | None = Depends(require_admin),
+async def restore_from_drive(body: RestoreIn, request: Request, user: User | None = Depends(require_owner),
                              x_stepup_token: str | None = Header(default=None)):
     if user is not None and not auth.use_stepup(x_stepup_token or "", user.id, "restore_backup"):
         raise stepup_required("restore_backup")
@@ -340,7 +342,7 @@ RESTORE_MAX = 500_000_000
 
 
 @router.post("/backups/restore-upload")
-async def restore_from_upload(file: UploadFile = File(...), user: User | None = Depends(require_admin),
+async def restore_from_upload(file: UploadFile = File(...), user: User | None = Depends(require_owner),
                               x_stepup_token: str | None = Header(default=None)):
     if user is not None and not auth.use_stepup(x_stepup_token or "", user.id, "restore_backup"):
         raise stepup_required("restore_backup")

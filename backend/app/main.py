@@ -19,7 +19,7 @@ from .routers import (admin, auth as auth_router, connections, health, insights,
                       templates as templates_router, test_data, wa_templates, webhook, workflows)
 from .routers import auto_updates as auto_updates_router
 from .routers import status_names as status_names_router
-from .services import activity, alerts, bot_mode, mailer, preflight, recovery, settings_store, templates
+from .services import activity, alerts, bot_mode, mailer, preflight, settings_store, templates
 from .version import VERSION, build
 
 log = structlog.get_logger(__name__)
@@ -78,8 +78,10 @@ async def lifespan(app: FastAPI):
                             level="warning", topic="security")
     if s.is_dev:
         await _dev_autoload()
-    elif await order_refresh.count() == 0:
-        asyncio.create_task(recovery.run_orders("startup"))
+    # jobs that fell due while the server slept or restarted (orders, customers, backup, clean-up). On a
+    # real server only: a local dev run (and the test suite) loads its fixtures above instead.
+    if not s.is_dev or preflight.ephemeral_host():
+        asyncio.create_task(scheduler.catch_up())
     log.info("app_started", mode=s.app_mode, wati_mocked=s.wati_mocked, orders_source=s.orders_source, db=s.database_url.split("@")[-1])
     try:
         yield

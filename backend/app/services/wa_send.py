@@ -341,8 +341,30 @@ async def launch(tpl: dict, params: dict[str, str], unique: list[tuple[str, int 
         db.add(b)
         await db.flush()
         bid = b.id
-    _running[bid] = asyncio.create_task(_run(bid, tpl, params, unique))
+        lines = {oid: line_key(row) for oid in {o for _, o in unique if o is not None}
+                 if (row := await db.get(OrderCache, oid)) is not None}
+    _running[bid] = asyncio.create_task(_run(bid, tpl, params, unique, lines))
     return bid
+
+
+def line_key(row: OrderCache) -> tuple[str, str, str]:
+    """Which order line this is: SO, PO and item. Ids are not: every order refresh (every few minutes)
+    replaces the table, so the same line gets a new id, and on SQLite an old id can even come back on
+    another line."""
+    return tuple((v or "").strip().upper() for v in (row.so_no, row.po_no, row.fg_item_code))
+
+
+async def current_line(db, oid: int, key: tuple[str, str, str] | None) -> int:
+    """The id the line `oid` (known by `key` when the send started) has now. A send of a few hundred
+    numbers at one a second always crosses a refresh; without this every message after it failed."""
+    if key is None:
+        return oid
+    row = await db.get(OrderCache, oid)
+    if row is not None and line_key(row) == key:
+        return oid
+    same = [r for r in (await db.execute(select(OrderCache).where(func.upper(func.trim(OrderCache.so_no)) == key[0])))
+            .scalars() if line_key(r) == key]
+    return same[0].id if len(same) == 1 else -1  # gone, or on the table twice: send() says so
 
 
 def stop_broadcast(bid: int) -> bool:
@@ -372,7 +394,8 @@ async def owners(db, row: OrderCache, cache: dict | None = None) -> list[Custome
     return [c for c in found if verify.owns(c, row)]
 
 
-async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[tuple[str, int | None]]) -> None:
+async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[tuple[str, int | None]],
+               lines: dict[int, tuple[str, str, str]] | None = None) -> None:
     results: list[dict] = []
     counts = {"sent": 0, "failed": 0, "skipped": 0}
     status = "done"
@@ -382,7 +405,10 @@ async def _run(bid: int, tpl: dict, params: dict[str, str], phones: list[tuple[s
                 status = "stopped"
                 break
             async with session_scope() as db:
-                r = await send(db, phone, tpl, params, broadcast=f"dashboard-{bid}", by_person=False, order_id=oid)
+                now_id = await current_line(db, oid, (lines or {}).get(oid)) if oid is not None else None
+                r = await send(db, phone, tpl, params, broadcast=f"dashboard-{bid}", by_person=False, order_id=now_id)
+                if oid is not None:
+                    r["order_id"] = oid  # the line as it was given: auto-updates match their results by it
                 results.append(r)
                 counts[r["state"]] += 1
                 if i % 5 == 4 or i == len(phones) - 1:

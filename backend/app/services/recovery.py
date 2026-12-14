@@ -118,11 +118,20 @@ async def after(kind: str, row, trigger: str = "schedule") -> None:
         return
 
     # every retry used up
+    already = st["gave_up"]
     st["gave_up"] = True
     st["next_retry_at"] = None
     s = get_settings()
     nxt = ("at the daily import time" if kind == "customers"
            else f"at the next scheduled refresh (every {s.order_refresh_minutes} minutes)")
+    if already:
+        # Already told. Orders refresh every few minutes, so repeating this at every failure was one
+        # email every 5 minutes (~288 a day). A reminder every 6 hours, and the "working again" email.
+        await alerts.notify_throttled(f"still_failing_{kind}", f"STILL FAILING: {label}",
+                                      f"{error}\n\nCustomers are still answered from the last good import. The next "
+                                      f"try is {nxt}. You get this reminder at most every 6 hours, and an email "
+                                      "when it works again.", min_interval_s=6 * 3600, topic="data_failure")
+        return
     await alerts.notify(f"STILL FAILING: {label} after {len(plan)} automatic retries",
                         f"{error}\n\nCustomers are still answered from the last good import, which is getting older. "
                         f"The next try is {nxt}; a manual 'Refresh now' in Data sources also works. "

@@ -23,6 +23,7 @@ What keeps it safe:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from ..db import session_scope
 from ..models import AppSetting, Customer, OrderCache, OrderUpdate, TemplateBroadcast, utcnow
@@ -139,8 +140,18 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
             db.add(AppSetting(key=KEY, value=json.dumps(new), is_secret=False))
         else:
             row.value = json.dumps(new)
+    was_daily = _cfg.get("mode") == "daily"
     _cfg.clear()
     _cfg.update(new)
+    if was_daily and new["mode"] != "daily":
+        # The daily queue would otherwise go out at the daily time anyway (or never, and the page would
+        # still say "in the next daily send"). Someone switching away from it wants to decide.
+        async with _lock, session_scope() as db:
+            moved = (await db.execute(update(OrderUpdate).where(OrderUpdate.status == "queued").values(
+                status="held", detail="Was waiting for the daily send when sending was changed from once a day: "
+                                      "check it, then send or discard."))).rowcount or 0
+        if moved:
+            log.info("order_updates_queue_held", count=moved)
     try:
         from ..jobs import scheduler  # late: the scheduler imports this module
 
@@ -308,13 +319,24 @@ def last_daily_time(now: datetime | None = None) -> datetime:
     return due if due <= now else due - timedelta(days=1)
 
 
+# One send, daily send or discard at a time. Two people pressing Send together, or "Send now" while the
+# scheduled daily send runs, both read the same updates as waiting and both sent them. Inside the lock
+# each one checks again that an update is still waiting before it does anything with it.
+_lock = asyncio.Lock()
+
+
 async def send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
+    async with _lock:
+        return await _send_daily(by, only)
+
+
+async def _send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
     """Send everything waiting for the daily send: one message per order line, with its latest details.
     Older changes of the same line are marked replaced, and a line that changed back to how it was
     gets nothing. Returns the broadcast id, if any. The scheduled send does nothing while auto-updates
     are off; `only` (a person pressing Send now) sends those queued updates whatever the switch says."""
-    if only is None and not _cfg["enabled"]:
-        return None
+    if only is None and (not _cfg["enabled"] or _cfg["mode"] != "daily"):
+        return None  # switched off, or no longer "once a day": queued ones wait for a person (see save)
     ids: list[int] = []
     async with session_scope() as db:
         q = select(OrderUpdate).where(OrderUpdate.status == "queued").order_by(OrderUpdate.id)
@@ -350,7 +372,7 @@ async def send_daily(by: str = "daily send", only: list[int] | None = None) -> i
                 last.signature = _signature(key, is_new, merged)
             ids.append(last.id)
     log.info("order_updates_daily", lines=len(ids), queued=len(rows))
-    return await send(ids, by=by) if ids else None
+    return await _send(ids, by=by) if ids else None
 
 
 async def catch_up_daily() -> None:
@@ -403,11 +425,18 @@ async def _line(db, u: OrderUpdate) -> OrderCache | None:
 
 async def send(ids: list[int], by: str) -> int | None:
     """Send these updates (new, or held ones a person released). Returns the broadcast id, if any."""
+    async with _lock:
+        return await _send(ids, by)
+
+
+async def _send(ids: list[int], by: str) -> int | None:
     tpl = await wa_send.find(_cfg["template"], _cfg["language"]) if _cfg["template"] else None
     pairs: list[tuple[str, int]] = []
     since = utcnow() - REPEAT_WINDOW
     async with session_scope() as db:
-        updates = [u for u in [await db.get(OrderUpdate, i) for i in ids] if u is not None]
+        # still waiting: one sent, discarded or replaced in the meantime is left as it is
+        updates = [u for u in [await db.get(OrderUpdate, i) for i in ids] if u is not None and u.status in WAITING]
+        ids = [u.id for u in updates]
         for u in updates:
             u.handled_by = by
             if tpl is None:
@@ -475,7 +504,7 @@ async def _reached(db, u: OrderUpdate) -> bool:
 
 async def discard(ids: list[int], by: str) -> int:
     n = 0
-    async with session_scope() as db:
+    async with _lock, session_scope() as db:
         for i in ids:
             u = await db.get(OrderUpdate, i)
             if u is not None and u.status in WAITING:
