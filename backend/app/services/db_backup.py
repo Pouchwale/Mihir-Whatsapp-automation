@@ -114,8 +114,15 @@ async def run(trigger: str = "schedule") -> SyncRun:
     """Dump, upload, prune. The result is a SyncRun(kind='backup')."""
     s = get_settings()
     row = SyncRun(kind="backup", started_at=utcnow(), source="google drive")
+    problem = gdrive.configured(s)
+    if problem and trigger == "schedule":
+        # Drive not set up is a choice (a managed database such as Render Postgres keeps its own
+        # backups), not a failure: no "BACKUP FAILED" email every night. Pressing "Back up now"
+        # still says what is missing.
+        log.info("backup_skipped_no_drive", reason=problem)
+        row.ok, row.error, row.finished_at = False, problem, utcnow()
+        return row
     try:
-        problem = gdrive.configured(s)
         if problem:
             raise RuntimeError(problem)
         data, counts = await dump()

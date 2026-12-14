@@ -544,10 +544,16 @@ async def _accounts_and_alerts(s) -> list[Check]:
         "" if otp_ok else "Set the approved WhatsApp template name in System -> Sign-in & security, or set up email. Otherwise "
         "admins cannot sign in once their session ends.", "System -> Sign-in & security")
     drive_problem = gdrive.configured(s)
-    add("offsite_backup", "Daily off-site backup", "pass" if not drive_problem else "fail",
-        f"Google Drive, every day at {s.db_backup_time} IST, kept {s.db_backup_keep_days} days" if not drive_problem
-        else drive_problem, "" if not drive_problem else "Add the service account key and Shared Drive folder in "
-        "System -> Backups, then press 'Test'.", "System -> Backups")
+    if drive_problem and s.is_postgres and ephemeral_host():
+        # no Drive on purpose: the host's managed database (Render Postgres) keeps its own backups
+        add("offsite_backup", "Database backups", "pass",
+            f"Kept by {ephemeral_host()}'s managed database (point-in-time restore). Google Drive backup is off.",
+            "", "System -> Backups")
+    else:
+        add("offsite_backup", "Daily off-site backup", "pass" if not drive_problem else "fail",
+            f"Google Drive, every day at {s.db_backup_time} IST, kept {s.db_backup_keep_days} days" if not drive_problem
+            else drive_problem, "" if not drive_problem else "Add the service account key and Shared Drive folder in "
+            "System -> Backups, then press 'Test'.", "System -> Backups")
     tests = bot_mode.test_numbers()
     add("bot_mode", "Bot switch", "pass" if bot_mode.is_live() else "warn",
         f"{bot_mode.mode().upper()}; {len(tests)} test number(s)",

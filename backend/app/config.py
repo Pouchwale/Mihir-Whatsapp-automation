@@ -219,6 +219,13 @@ class Settings(BaseSettings):
     db_backup_time: str = "02:00"  # every day, India time
     db_backup_keep_days: int = 60
 
+    # ---- How long records are kept (nightly clean-up, jobs/retention.py). 0 = keep forever ----
+    keep_chat_days: int = 180  # chat log: phone numbers and message text
+    keep_queue_days: int = 30  # handled incoming messages
+    keep_activity_days: int = 365  # who did what in the dashboard
+    keep_sync_history_days: int = 30  # order / customer refresh history (one per refresh, every few minutes)
+    keep_order_updates_days: int = 180  # order auto-updates already dealt with (waiting ones are never removed)
+
     # ---- WATI live status: a light check this often when no message has proved the link lately ----
     wati_probe_seconds: int = 60
 
