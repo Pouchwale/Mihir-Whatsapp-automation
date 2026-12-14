@@ -79,6 +79,7 @@ def _describe(rows, value, lang: str = "en") -> dict[str, str]:
     po = next((r.po_no for r in rows if getattr(r, "po_no", "")), "")  # the line that has one
     desc = (getattr(rows[0], "fg_description", "") or "") if len(items) == 1 else ""
     return {"value": str(value), "status": status, "so": so, "po": po, "items": ", ".join(items), "count": str(len(rows)),
+            "description": desc,
             "reply": status_names.order_reply("" if several_sos else so, ", ".join(items), po, desc, status, lang)}
 
 

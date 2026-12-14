@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .. import menus, status_names
@@ -170,8 +170,8 @@ def understands(graph: Graph, state: RunState, text: str, media: dict | None = N
         # number has had its say, which is what "not understood" gives them.
         return False
     _, _, ok = _answer(node, text, state, media)
-    if ok:
-        return True
+    if ok or _typed_code_for(node, state, text):
+        return True  # a code past the 10 rows shown is checked by the step itself, not taken elsewhere
     return bool((text or "").strip()
                 and (node.get("input") or {}).get("kind") in ("buttons", "list", "data_list")
                 and graph.next_of(str(node["id"]), "default"))
@@ -269,7 +269,7 @@ async def advance(graph: Graph, state: RunState, text: str, *, system: dict[str,
     if nxt is None:
         return Turn([], state, stopped="no_route", ai="matched" if understood_by_ai else "")
     state.node = nxt
-    turn = await _run(graph, state, fetch=fetch, live=live, data=data)
+    turn = await _run(graph, state, fetch=fetch, live=live, data=data, lookup=lookup)
     if understood_by_ai:
         turn.ai = "matched"
     return turn
@@ -327,8 +327,10 @@ async def _ai_reply(graph: Graph, state: RunState, node: dict, text: str, answer
 
 
 # ---------------- the run loop ----------------
-async def _run(graph: Graph, state: RunState, *, fetch=None, live: Live | None = None, data=None) -> Turn:
-    """Execute nodes until one waits for the customer, or the conversation ends."""
+async def _run(graph: Graph, state: RunState, *, fetch=None, live: Live | None = None, data=None,
+               lookup=None) -> Turn:
+    """Execute nodes until one waits for the customer, or the conversation ends. `lookup` is only
+    given right after an answer, for an item code the customer typed (see TYPED_ITEM)."""
     out: list[Message] = []
     done: list[act.Action] = []
     visits = 0
@@ -375,6 +377,12 @@ async def _run(graph: Graph, state: RunState, *, fetch=None, live: Live | None =
                     return stop("no_route")
                 state.node = nxt
                 continue
+            typed_item = state.vars.pop(TYPED_ITEM, "")
+            hit = _typed_item_row(node, state, typed_item) if lookup is not None else None
+            if hit is not None:
+                # they typed this item's code at the list of orders: answer "which item?" for them
+                later = await advance(graph, state, hit, fetch=fetch, live=live, lookup=lookup, data=data)
+                return replace(later, messages=out + later.messages, actions=done + later.actions)
             if not await say(_say(node, state, node.get("text"))):
                 return stop("cap")
             return Turn(out, state, stopped="", actions=done)
@@ -907,8 +915,11 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
     follows = spec.get("display") == "global" and got.get("source", "orders") == "orders"
     per_item = got.get("group") == "line"
     seen_sos: dict[str, set] = {}
+    code_rows: dict[str, int] = {}  # how many rows each code is on: one shared by all of them picks none
     for row in rows:
         seen_sos.setdefault(str(row.get("fg_item_code") or ""), set()).add(str(row.get("so_no") or ""))
+        for c in {norm_trigger(str(row.get(f) or "")) for f in ("so_no", "po_no", "fg_item_code", "customer_code")}:
+            code_rows[c] = code_rows.get(c, 0) + 1
     for row in rows:
         # Order display's choice; else the owner's own line ("SO {so_no} · {fg_item_code}"); else one field.
         if follows:
@@ -920,9 +931,11 @@ def _options_of(node: dict, state: RunState) -> list[dict]:
             # The title is what the phone sends back when they tap, so it is also the value. A
             # customer who types instead gets the same row: an order is known by its numbers, and
             # "SO 45240" is how people write one.
+            # Only a code this row alone has: in a list of one order's items the SO is on every row,
+            # and typing it must not pick the first item.
             codes = [str(row.get(f) or "") for f in ("so_no", "po_no", "fg_item_code", "customer_code")]
-            synonyms = [c for c in codes if c and c != title]
-            if row.get("so_no"):
+            synonyms = [c for c in codes if c and c != title and code_rows.get(norm_trigger(c)) == 1]
+            if row.get("so_no") and code_rows.get(norm_trigger(str(row["so_no"]))) == 1:
                 synonyms.append(f"SO {row['so_no']}")
             out.append({"value": title, "label": title, "row": row, "synonyms": synonyms,
                         "description": (status_names.row_description(row, per_item) if follows
@@ -1165,10 +1178,8 @@ async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[s
     shown: the row it names, checked in their data (never another company's), or None."""
     spec = node.get("input") or {}
     got = state.data.get(str(spec.get("from") or "")) or {}
-    if lookup is None or str(got.get("source") or "") != "orders":
+    if lookup is None or not _typed_code_for(node, state, typed):
         return None
-    if not any(ch.isdigit() for ch in typed) or len(typed.split()) > 3:
-        return None  # a sentence ("what are your prices"), not a number: nothing to look up
     # a list of one order's items takes an item code; a list of orders an SO, PO or item code
     sources = ("fg",) if got.get("group") == "line" else ("so", "po", "fg")
     for source in sources:
@@ -1176,16 +1187,49 @@ async def _typed_pick(node: dict, state: RunState, typed: str, lookup) -> dict[s
         if fresh is None:
             continue
         fresh = {str(k): str(v) for k, v in fresh.items()}
+        if source == "fg" and got.get("group") != "line" and "," not in fresh.get("items", ","):
+            state.vars[TYPED_ITEM] = fresh["items"]  # the item list that follows answers itself
         shown_sos = {str(r.get("so_no") or "") for r in got.get("rows") or [] if isinstance(r, dict)}
         if source == "fg" and got.get("group") == "line" and fresh.get("so", "") not in shown_sos:
             return None  # an item of another order, not of the one whose items are listed
         items = fresh.get("items", "")
         row = {"so_no": fresh.get("so", ""), "po_no": fresh.get("po", ""),
-               "fg_item_code": items if items and "," not in items else "", **fresh}
+               "fg_item_code": items if items and "," not in items else "",
+               "fg_description": fresh.get("description", ""), **fresh}
         row["real_status"] = fresh.get("status", "")
-        row.setdefault("value", typed)
+        # the answer is the row's own title (the SO for a list of orders), whatever was typed - a PO
+        # or an item code - so the next step finds that order
+        row["value"] = row.get(str(spec.get("title_field") or "")) or fresh.get("value") or typed
         return row
     return None
+
+
+# An item code typed at a list of orders: the order is the answer there, and the next list of that
+# order's items is answered with the item, so the customer is not asked "which item?" again.
+TYPED_ITEM = "_typed_item"
+
+
+def _typed_item_row(node: dict, state: RunState, code: str) -> str | None:
+    """The title of the row for this item code on a list of one order's items, if it is there."""
+    spec = node.get("input") or {}
+    got = state.data.get(str(spec.get("from") or "")) or {}
+    if not code or spec.get("kind") != "data_list" or got.get("group") != "line":
+        return None
+    want = norm_trigger(code)
+    return next((str(o["value"]) for o in _options_of(node, state)
+                 if norm_trigger(str(o["row"].get("fg_item_code") or "")) == want), None)
+
+
+def _typed_code_for(node: dict, state: RunState, typed: str) -> bool:
+    """Could this be an order, PO or item number for a list of the customer's own orders? A sentence
+    ("what are your prices") is not: it is not looked up."""
+    spec = node.get("input") or {}
+    if spec.get("kind") != "data_list":
+        return False
+    got = state.data.get(str(spec.get("from") or "")) or {}
+    typed = (typed or "").strip()
+    return (str(got.get("source") or "") == "orders" and any(ch.isdigit() for ch in typed)
+            and len(typed.split()) <= 3 and len(typed) <= 60)
 
 
 def _clean_data(raw) -> dict[str, dict]:
