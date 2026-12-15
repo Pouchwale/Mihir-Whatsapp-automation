@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -484,3 +484,30 @@ class OrderUpdate(Base):
     order_id: Mapped[int | None] = mapped_column(Integer)  # the line's id when it was sent
     broadcast_id: Mapped[int | None] = mapped_column(Integer, index=True)
     handled_by: Mapped[str | None] = mapped_column(String(120))
+
+
+class WatiCredit(Base):
+    """The WATI account's credit balance each time it was read (services/wati_credits.py): the
+    balance history, and from it how much was spent and topped up each day."""
+
+    __tablename__ = "wati_credits"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    credit: Mapped[float] = mapped_column(Float, default=0)
+    welcome_credit: Mapped[float] = mapped_column(Float, default=0)
+    free_left: Mapped[int | None] = mapped_column(Integer)  # free conversations left
+    currency: Mapped[str | None] = mapped_column(String(10))
+    auto_charge: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class PaidSend(Base):
+    """One WhatsApp template this site handed to WATI: the messages WATI charges for. Kept apart from
+    the chat log, which is cleaned up after a while, so the credits page can always show them."""
+
+    __tablename__ = "paid_sends"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    phone: Mapped[str] = mapped_column(String(20), index=True)
+    template: Mapped[str] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(20), default="")  # UTILITY | MARKETING | AUTHENTICATION | ""
+    source: Mapped[str] = mapped_column(String(60), default="")  # the broadcast name WATI was given

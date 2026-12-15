@@ -3,7 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom"
 import {
   Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
   LayoutDashboard, LogOut, Menu, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
-  Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Workflow, type LucideIcon,
+  Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Wallet, Workflow, type LucideIcon,
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
 import { ChangePassword, SignIn, StepUpHost } from "./auth";
@@ -28,6 +28,7 @@ import Templates from "./pages/Templates";
 import WaTemplates from "./pages/WaTemplates";
 import AutoUpdates from "./pages/AutoUpdates";
 import StatusNames from "./pages/StatusNames";
+import WatiCredits from "./pages/WatiCredits";
 import Workflows from "./pages/Workflows";
 
 // The editor pulls in the canvas library. Lazy, so it never lands in the main bundle and every other
@@ -50,7 +51,8 @@ const NAV: NavGroup[] = [
     ],
   },
   { label: "Templates", items: [{ to: "/wa-templates", label: "WhatsApp templates", icon: FileText },
-    { to: "/auto-updates", label: "Order auto-updates", icon: BellRing }] },
+    { to: "/auto-updates", label: "Order auto-updates", icon: BellRing },
+    { to: "/wati-credits", label: "WATI credits", icon: Wallet }] },
   {
     label: "Conversations",
     items: [
@@ -300,6 +302,7 @@ export default function App() {
       <Route path="/simulator" element={<Simulator />} />
       <Route path="/wa-templates" element={<WaTemplates />} />
       <Route path="/auto-updates" element={<AutoUpdates />} />
+      <Route path="/wati-credits" element={<WatiCredits />} />
       <Route path="/messages" element={<Messages />} />
       <Route path="/sessions" element={<Sessions />} />
       <Route path="/imports" element={<Imports />} />

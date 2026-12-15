@@ -484,8 +484,13 @@ class WatiClient:
             body["channel_number"] = channel
         # a sign-in code must not reach the outbox every admin can read on the dashboard
         shown = {k: "••••••" for k in params} if broadcast == "admin-otp" else params
-        return await self._act(phone, "template_send", {"template": name, "params": shown}, "POST",
+        data = await self._act(phone, "template_send", {"template": name, "params": shown}, "POST",
                                "/api/v1/sendTemplateMessage", params={"whatsappNumber": phone}, json=body)
+        if not self.mocked:  # WATI charges for templates: written down for the WATI credits page
+            from . import wati_credits
+
+            await wati_credits.record_send(phone, name, broadcast)
+        return data
 
     async def send_file_url(self, phone: str, url: str, caption: str = "", media_type: str = "image") -> dict:
         """A picture, video, document or voice note from a public link.

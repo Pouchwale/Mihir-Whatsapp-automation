@@ -669,3 +669,30 @@ export const system = {
   version: () => req<{ version: string; released: string; commit: string | null; branch: string | null; changes: Release[] }>("/system/version"),
 };
 
+
+/** WATI credits: the balance WATI reports, and the paid messages this site sent (estimated at your rates). */
+export type CreditRates = Partial<Record<"UTILITY" | "MARKETING" | "AUTHENTICATION", number>>;
+export type CreditSettings = { rates: CreditRates; low_alert: number | null };
+export type CreditBalance = { credit: number | null; currency: string; at: string | null; error: string; low_alert: number | null };
+export type PaidItem = { at: string; phone: string; name: string; template: string; category: string; source: string; cost: number | null };
+export type CreditReport = {
+  from: string; to: string;
+  now: { credit: number; welcome_credit: number; free_left: number | null; currency: string; auto_charge: boolean | null; at: string } | null;
+  last_check: { ok?: boolean; error?: string; at?: string };
+  config: CreditSettings;
+  daily: { day: string; spent: number; topped_up: number; balance: number }[];
+  history_since: string | null;
+  paid: number; free_replies: number; by_source: Record<string, number>;
+  per_number: { phone: string; name: string; paid: number; cost: number | null; last: string; free_replies: number }[];
+  items: PaidItem[];
+  check: { spent: number; topped_up: number; estimated: number | null; outside: number | null };
+};
+const creditQuery = (p: { days?: number; from?: string; to?: string }) =>
+  new URLSearchParams({ days: String(p.days ?? 30), from: p.from ?? "", to: p.to ?? "" }).toString();
+export const watiCredits = {
+  get: (p: { days?: number; from?: string; to?: string }) => req<CreditReport>(`/wati-credits?${creditQuery(p)}`),
+  balance: () => req<CreditBalance>("/wati-credits/balance"),
+  refresh: () => req<{ ok: boolean; error?: string }>("/wati-credits/refresh", { method: "POST" }),
+  save: (s: CreditSettings) => req<CreditSettings>("/wati-credits/settings", { method: "PUT", body: JSON.stringify(s) }),
+  csv: (p: { days?: number; from?: string; to?: string }) => download(`/wati-credits/export.csv?${creditQuery(p)}`, `wati-paid-messages.csv`),
+};

@@ -19,6 +19,7 @@ from .routers import (admin, auth as auth_router, connections, health, insights,
                       templates as templates_router, test_data, wa_templates, webhook, workflows)
 from .routers import auto_updates as auto_updates_router
 from .routers import status_names as status_names_router
+from .routers import wati_credits as wati_credits_router
 from .services import activity, alerts, bot_mode, mailer, preflight, settings_store, templates
 from .version import VERSION, build
 
@@ -65,6 +66,10 @@ async def lifespan(app: FastAPI):
     from .services import status_names
 
     await status_names.load()
+    from .services import wati_credits
+
+    await wati_credits.load()
+    asyncio.create_task(wati_credits.start(read_now=not s.is_dev))
     worker = asyncio.create_task(queue_worker.run_forever())
     scheduler.start()
     asyncio.create_task(auto_updates.catch_up_daily())
@@ -139,6 +144,7 @@ app.include_router(workflows.router)
 app.include_router(wa_templates.router)
 app.include_router(auto_updates_router.router)
 app.include_router(status_names_router.router)
+app.include_router(wati_credits_router.router)
 
 
 @app.get("/", include_in_schema=False)

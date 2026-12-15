@@ -6,7 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from ..config import get_settings
-from ..services import auto_updates, db_backup, recovery, templates, wati_status
+from ..services import auto_updates, db_backup, recovery, templates, wati_credits, wati_status
 
 
 IST_TZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=5, minutes=30), "IST")
@@ -59,6 +59,9 @@ def start() -> None:
     # Old chat logs, finished queue items and expired sign-ins: 03:00 India time, after the backup.
     scheduler.add_job(retention.run, _backup_trigger("03:00"), id="retention", replace_existing=True,
                       misfire_grace_time=6 * 3600, coalesce=True)
+    # The WATI balance, for the WATI credits page and the low-balance warning.
+    scheduler.add_job(wati_credits.check, IntervalTrigger(minutes=15), id="wati_credits", replace_existing=True,
+                      max_instances=1, coalesce=True)
     scheduler.start()
     log.info("scheduler_started", customer_sync_cron=s.customer_sync_cron, order_refresh_minutes=s.order_refresh_minutes)
 
