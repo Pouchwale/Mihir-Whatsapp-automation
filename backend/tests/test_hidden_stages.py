@@ -49,3 +49,48 @@ async def test_hidden_stages_are_saved_and_cleaned(hide):
     assert got["hidden"] == ["DONE|Doctoring", "QUEUED"] and got["hidden_text"] == {"en": "In progress"}
     await sn.save({}, {})
     assert sn.options()["hidden"] == [] and sn.options()["hidden_text"]["en"] == "In production"
+
+
+# ---- stages that send no auto-update, and hidden stages that show no status at all ----
+def _row(s):
+    return {"so_no": "1", "real_status": s, "customer_name": "x"}
+
+
+def test_a_quiet_stage_sends_no_auto_update_but_still_shows(hide):
+    auto_updates._cfg["watch"] = ["real_status"]
+    sn._options.update(quiet=["DONE|Slitting"])
+    k = ("1", "", "A")
+    assert auto_updates.compare({k: _row("DONE|Printing")}, {k: _row("DONE|Slitting|2026-12-01")}) == []
+    assert len(auto_updates.compare({k: _row("DONE|Slitting")}, {k: _row("DONE|Pouching")})) == 1  # out of it: sent
+    assert sn.with_time("DONE|Slitting") == "Done - Slitting"  # asked for, it is shown as usual
+
+
+def test_a_hidden_stage_can_show_no_status_at_all(hide):
+    auto_updates._cfg["watch"] = ["real_status"]
+    sn._options.update(hidden_text={})
+    assert sn.with_time("DONE|Doctoring|2026-12-01T10:00:00Z") == "" and sn.with_time("QUEUED", "hi") == ""
+    rows = [R(so_no="1", fg_item_code="A", real_status="DONE|Doctoring", po_no=""),
+            R(so_no="1", fg_item_code="B", real_status="DONE|Printing", po_no="")]
+    assert lookup._describe(rows, "1", "en")["status"] == "• A\n• B: Done - Printing"
+    assert sn.order_reply("1", "A", "", "", "", "en") == "*SO 1 · A*"
+    k = ("1", "", "A")  # a shown stage going quiet-and-blank tells the customer nothing: not sent
+    assert auto_updates.compare({k: _row("DONE|Printing")}, {k: _row("DONE|Doctoring")}) == []
+    assert len(auto_updates.compare({k: _row("DONE|Doctoring")}, {k: _row("DONE|Printing")})) == 1
+
+
+def test_the_built_in_reply_drops_its_status_line_when_there_is_none():
+    from app.services.replies import ReplyContext, render_text
+    text = "Order: SO {so_no}\nReal Status: {real_status}\n\nThanks"
+    assert render_text(text, "en", ReplyContext(so_no="1", real_status="")) == "Order: SO 1\n\nThanks"
+    assert "Real Status: Wait" in render_text(text, "en", ReplyContext(so_no="1", real_status="Wait"))
+
+
+@pytest.mark.asyncio
+async def test_quiet_and_no_status_are_saved(hide):
+    await sn.save({}, {"quiet": ["DONE|Slitting|2026-12-01", ""], "hidden_text": {"en": "", "hi": " ", "gu": ""}})
+    got = sn.options()
+    assert got["quiet"] == ["DONE|Slitting"] and got["hidden_text"] == {} and sn.hidden_text("en") == ""
+    await sn.save({}, {"hidden_text": {"en": "", "hi": "बन रहा है", "gu": ""}})
+    assert sn.hidden_text("hi") == "बन रहा है" and sn.hidden_text("en") == "In production"  # one box left: the rest default
+    await sn.save({}, {})
+    assert sn.options()["quiet"] == [] and sn.hidden_text("en") == "In production"

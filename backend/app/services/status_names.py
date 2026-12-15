@@ -44,11 +44,13 @@ _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", 
 DEFAULT_FORMAT = {"en": "{status} (since {date}, {time})"}
 MAX_FORMAT = 200
 #   hidden      - stages customers are not told about (e.g. "DONE|Doctoring"); they read hidden_text instead
-#   hidden_text - that general wording per language, "In production" unless changed
+#   hidden_text - that general wording per language, "In production" unless changed; all of it left
+#                 empty means a hidden stage shows no status at all
+#   quiet       - stages that never start an auto-update: still shown when asked, just not announced
 DEFAULT_HIDDEN_TEXT = {"en": "In production", "hi": "उत्पादन में", "gu": "ઉત્પાદનમાં"}
 MAX_HIDDEN = 500
 _options: dict = {**DEFAULT_OPTIONS, "format": dict(DEFAULT_FORMAT), "date_format": DEFAULT_DATE_FORMAT,
-                  "hidden": [], "hidden_text": dict(DEFAULT_HIDDEN_TEXT)}
+                  "hidden": [], "hidden_text": dict(DEFAULT_HIDDEN_TEXT), "quiet": []}
 
 # a date or date-time part: 2026-11-24T05:02:34.498Z, 2026-11-24 05:02, 24/11/2026 ...
 _STAMP = re.compile(r"^\s*(\d{4}-\d{1,2}-\d{1,2}([T ][\d:.]+)?Z?|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}([T ][\d:.]+)?|\d{10,13})\s*$")
@@ -79,8 +81,27 @@ def is_hidden(raw: str | None) -> bool:
 
 
 def hidden_text(lang: str = "en") -> str:
-    got = _options.get("hidden_text") or {}
+    """What a hidden stage reads as: "" when the owner left the wording empty (show no status)."""
+    got = _options.get("hidden_text")
+    if got == {}:
+        return ""  # every box emptied on purpose: no status at all
+    got = got or DEFAULT_HIDDEN_TEXT
     return (got.get(lang) or got.get("en") or DEFAULT_HIDDEN_TEXT.get(lang) or DEFAULT_HIDDEN_TEXT["en"]).strip()
+
+
+def is_quiet(raw: str | None) -> bool:
+    """A stage the owner chose not to send auto-updates for (Status wording page)."""
+    key = status_key(raw)
+    return bool(key) and key in (_options.get("quiet") or ())
+
+
+def worth_telling(old: str | None, new: str | None) -> bool:
+    """Whether a move from `old` to `new` is news an auto-update may carry. Not when the new stage is
+    quiet, and not when the customer would read nothing new: hidden to hidden reads the same, and a
+    hidden stage with no wording reads nothing at all."""
+    if is_quiet(new):
+        return False
+    return not (is_hidden(new) and (is_hidden(old) or not hidden_text("en")))
 
 
 def display(raw: str | None, lang: str = "en") -> str:
@@ -201,7 +222,7 @@ def names() -> dict[str, dict[str, str]]:
 
 def options() -> dict:
     return {**_options, "format": dict(_options.get("format") or {}), "hidden": list(_options.get("hidden") or []),
-            "hidden_text": dict(_options.get("hidden_text") or {})}
+            "hidden_text": dict(_options.get("hidden_text") or {}), "quiet": list(_options.get("quiet") or [])}
 
 
 def _clean_options(given) -> dict:
@@ -213,9 +234,15 @@ def _clean_options(given) -> dict:
     out["date_format"] = " ".join(str(given.get("date_format") or "").split())[:40] or DEFAULT_DATE_FORMAT
     hidden = given.get("hidden") if isinstance(given.get("hidden"), list) else []
     out["hidden"] = sorted({k for k in (status_key(str(h))[:200] for h in hidden[:MAX_HIDDEN]) if k})
-    words = given.get("hidden_text") if isinstance(given.get("hidden_text"), dict) else {}
-    words = {lg: " ".join(str(words.get(lg) or "").split())[:MAX_TEXT] for lg in LANGS}
-    out["hidden_text"] = {lg: v for lg, v in words.items() if v} or dict(DEFAULT_HIDDEN_TEXT)
+    words = given.get("hidden_text")
+    if isinstance(words, dict):
+        # every box emptied on purpose = show no status; a missing key (older saves) keeps the default
+        words = {lg: " ".join(str(words.get(lg) or "").split())[:MAX_TEXT] for lg in LANGS}
+        out["hidden_text"] = {lg: v for lg, v in words.items() if v}
+    else:
+        out["hidden_text"] = dict(DEFAULT_HIDDEN_TEXT)
+    quiet = given.get("quiet") if isinstance(given.get("quiet"), list) else []
+    out["quiet"] = sorted({k for k in (status_key(str(q))[:200] for q in quiet[:MAX_HIDDEN]) if k})
     return out
 
 
@@ -277,7 +304,8 @@ async def seen(db) -> list[dict]:
             continue
         counts[key] += n
         example.setdefault(key, raw)
-    return [{"key": k, "lines": n, "example": example[k], "default": tidy(k), "hidden": k in (_options.get("hidden") or ())}
+    return [{"key": k, "lines": n, "example": example[k], "default": tidy(k), "hidden": k in (_options.get("hidden") or ()),
+             "quiet": k in (_options.get("quiet") or ())}
             for k, n in counts.most_common()]
 
 

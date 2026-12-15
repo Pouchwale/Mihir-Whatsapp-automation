@@ -19,7 +19,7 @@ export default function StatusNames() {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const [opts, setOpts] = useState<StatusOptions>(DEFAULT_OPTS);
+  const [opts, setOpts] = useState<Opts>(DEFAULT_OPTS);
 
   useEffect(() => { if (data) { setNames(data.names); setOpts(data.options ?? DEFAULT_OPTS); } }, [data]);
 
@@ -46,7 +46,15 @@ export default function StatusNames() {
     keys.forEach((k) => (show ? next.delete(k) : next.add(k)));
     setOpts({ ...opts, hidden: [...next].sort() });
   };
-  const general = (lang: "en" | "hi" | "gu") => opts.hidden_text?.[lang] || opts.hidden_text?.en || HIDDEN_DEFAULT[lang];
+  const quiet = new Set(opts.quiet ?? []);
+  const setSends = (keys: string[], send: boolean) => {
+    const next = new Set(quiet);
+    keys.forEach((k) => (send ? next.delete(k) : next.add(k)));
+    setOpts({ ...opts, quiet: [...next].sort() });
+  };
+  // every box emptied = a hidden stage shows no status at all (saved as {})
+  const noStatus = !!opts.hidden_text && Object.values(opts.hidden_text).every((v) => !v?.trim());
+  const general = (lang: "en" | "hi" | "gu") => noStatus ? "" : opts.hidden_text?.[lang] || opts.hidden_text?.en || HIDDEN_DEFAULT[lang];
   const set = (key: string, lang: "en" | "hi" | "gu", text: string) =>
     setNames((n) => ({ ...n, [key]: { ...(n[key] ?? {}), [lang]: text } }));
 
@@ -155,15 +163,37 @@ export default function StatusNames() {
           <button className="btn-ghost text-xs ml-auto" onClick={() => setShown(everyKey, true)}>Show all</button>
           <button className="btn-ghost text-xs" onClick={() => setShown(everyKey, false)}>Hide all</button>
         </div>
-        <div className="text-sm text-slate-600">A hidden stage is never named to a customer. They read this instead, without its date, and moving from one hidden stage to another sends no auto-update:</div>
-        <div className="grid md:grid-cols-3 gap-2">
-          {LANGS.map((l) => (
-            <label key={l.key} className="block space-y-1">
-              <span className="text-xs text-slate-500">{l.label}</span>
-              <input className="input w-full" maxLength={300} value={opts.hidden_text?.[l.key] ?? ""} placeholder={l.key === "en" ? HIDDEN_DEFAULT.en : general("en") === HIDDEN_DEFAULT.en ? HIDDEN_DEFAULT[l.key] : `Empty: "${general("en")}"`}
-                onChange={(e) => setOpts({ ...opts, hidden_text: { ...(opts.hidden_text ?? {}), [l.key]: e.target.value } })} />
-            </label>
-          ))}
+        <div className="text-sm text-slate-600">A hidden stage is never named to a customer, and moving from one hidden stage to another sends no auto-update. Instead they read:</div>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="radio" name="hidden-reads" checked={!noStatus}
+              onChange={() => setOpts({ ...opts, hidden_text: { ...HIDDEN_DEFAULT } })} /> General wording, without its date
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="radio" name="hidden-reads" checked={noStatus}
+              onChange={() => setOpts({ ...opts, hidden_text: { en: "", hi: "", gu: "" } })} /> No status at all
+          </label>
+        </div>
+        {noStatus ? (
+          <div className="text-sm rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-slate-600">
+            Customers see the order (SO, item) with no status line, and no auto-update is sent when an order moves into a hidden stage.
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-3 gap-2">
+            {LANGS.map((l) => (
+              <label key={l.key} className="block space-y-1">
+                <span className="text-xs text-slate-500">{l.label}</span>
+                <input className="input w-full" maxLength={300} value={opts.hidden_text?.[l.key] ?? ""} placeholder={l.key === "en" ? HIDDEN_DEFAULT.en : general("en") === HIDDEN_DEFAULT.en ? HIDDEN_DEFAULT[l.key] : `Empty: "${general("en")}"`}
+                  onChange={(e) => setOpts({ ...opts, hidden_text: { ...HIDDEN_DEFAULT, ...(opts.hidden_text ?? {}), [l.key]: e.target.value } })} />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3 pt-1 text-sm text-slate-600">
+          <span><b>Send update</b> (in the table): switch it off and an order moving into that stage sends no auto-update. The stage still shows when a customer asks.</span>
+          <span className="text-xs text-slate-500">{everyKey.filter((k) => quiet.has(k)).length} switched off</span>
+          <button className="btn-ghost text-xs ml-auto" onClick={() => setSends(everyKey, true)}>Send all</button>
+          <button className="btn-ghost text-xs" onClick={() => setSends(everyKey, false)}>Send none</button>
         </div>
       </div>
       <div className="flex flex-wrap gap-2 items-center">
@@ -178,6 +208,7 @@ export default function StatusNames() {
           <table className="w-full">
             <thead><tr>
               <th className="th w-28">Show to customers</th>
+              <th className="th w-24">Send update</th>
               <th className="th">Status from PPC</th>
               {LANGS.map((l) => <th key={l.key} className="th">{l.label}</th>)}
             </tr></thead>
@@ -192,12 +223,19 @@ export default function StatusNames() {
                     </label>
                   </td>
                   <td className="td align-top">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-sm">
+                      <input type="checkbox" className="w-4 h-4" checked={!quiet.has(r.key)} aria-label={`Send an auto-update when an order moves into ${r.key}`}
+                        onChange={(e) => setSends([r.key], e.target.checked)} />
+                      {quiet.has(r.key) ? <span className="text-slate-500">Off</span> : <span className="text-emerald-700">On</span>}
+                    </label>
+                  </td>
+                  <td className="td align-top">
                     <div className="font-mono text-sm">{r.key}</div>
                     <div className="text-xs text-slate-400">{r.lines ? `${r.lines} order line${r.lines === 1 ? "" : "s"}` : "not in the table now"}</div>
                   </td>
                   {hidden.has(r.key) ? (
                     <td colSpan={LANGS.length} className="td align-top text-sm text-slate-500">
-                      Customers read: <b className="text-slate-700">{general("en")}</b>
+                      Customers read: {general("en") ? <b className="text-slate-700">{general("en")}</b> : <i>no status</i>}
                       <button className="btn-ghost text-xs ml-2" onClick={() => setShown([r.key], true)}>Show it</button>
                     </td>
                   ) : LANGS.map((l) => (
@@ -217,7 +255,8 @@ export default function StatusNames() {
   );
 }
 
-const DEFAULT_OPTS: StatusOptions = { time: "datetime", style: "short", date: "text" };
+type Opts = StatusOptions & { quiet?: string[] };
+const DEFAULT_OPTS: Opts = { time: "datetime", style: "short", date: "text" };
 const HIDDEN_DEFAULT = { en: "In production", hi: "उत्पादन में", gu: "ઉત્પાદનમાં" };
 
 const DEFAULT_LINE = "{status} (since {date}, {time})";

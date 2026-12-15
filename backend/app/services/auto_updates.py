@@ -247,8 +247,8 @@ def compare(before: dict[Key, dict | None], after: dict[Key, dict | None]) -> li
             continue
         diffs = [{"field": f, "label": labels[f], "old": _norm(was.get(f)), "new": _norm(now.get(f))}
                  for f in watch if _norm(was.get(f)).casefold() != _norm(now.get(f)).casefold()
-                 # moving between two stages customers are not shown tells them nothing new
-                 and not (f == "real_status" and status_names.is_hidden(was.get(f)) and status_names.is_hidden(now.get(f)))]
+                 # a quiet stage, or a move the customer would not read as news (Status wording page)
+                 and not (f == "real_status" and not status_names.worth_telling(was.get(f), now.get(f)))]
         if diffs:
             out.append(Change(**base, changes=diffs))
     return out
@@ -521,9 +521,8 @@ async def _send_daily(by: str = "daily send", only: list[int] | None = None) -> 
                         latest[c["field"]] = c
                 merged = [{**c, "old": first_old[f]} for f, c in latest.items()
                           if _norm(first_old[f]).casefold() != _norm(c["new"]).casefold()
-                          # hidden stage to hidden stage reads the same to the customer: nothing to tell
-                          and not (f == "real_status" and status_names.is_hidden(first_old[f])
-                                   and status_names.is_hidden(c["new"]))]
+                          # a quiet stage, or nothing new to the customer (Status wording page)
+                          and not (f == "real_status" and not status_names.worth_telling(first_old[f], c["new"]))]
                 is_new = any(u.is_new for u in group)
                 if not merged and not is_new:
                     last.status, last.handled_by = "discarded", by

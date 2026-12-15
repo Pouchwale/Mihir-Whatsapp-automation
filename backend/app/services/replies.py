@@ -189,6 +189,10 @@ def render_text(text: str, lang: str, ctx: ReplyContext) -> str:
         if ctx.fg_description:
             item += f" ({ctx.fg_description})"
     name = (ctx.customer_name or "").strip()
+    if not ctx.real_status and "{real_status}" in text:
+        # a stage set to show no status: "Real Status: {real_status}" would read as an empty label,
+        # so a line built around the status goes with it
+        text = "\n".join(line for line in text.split("\n") if "{real_status}" not in line)
     out = text.format(
         real_status=ctx.real_status or "",
         so_no=ctx.so_no or "",

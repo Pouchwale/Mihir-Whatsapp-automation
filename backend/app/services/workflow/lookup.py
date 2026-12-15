@@ -71,6 +71,12 @@ async def find(db, phone: str, source: str, value: str, so: str = "") -> dict[st
     return None
 
 
+def _status_part(row, lang: str) -> str:
+    """": Waiting (since ...)" after a line's name, or nothing for a stage that shows no status."""
+    text = status_names.with_time(row.real_status, lang)
+    return f": {text}" if text else ""
+
+
 def _describe(rows, value, lang: str = "en") -> dict[str, str]:
     """What a checked answer refers to. {status} is what the customer reads: the worded status with
     since when, once per item (the newest row of an item that appears more than once)."""
@@ -81,10 +87,9 @@ def _describe(rows, value, lang: str = "en") -> dict[str, str]:
         status = status_names.with_time(rows[0].real_status, lang)
     elif several_sos:
         status = "\n".join(f"• SO {r.so_no}" + (f" · {r.fg_item_code}" if r.fg_item_code else "")
-                           + f": {status_names.with_time(r.real_status, lang) or '-'}" for r in rows[:10])
+                           + _status_part(r, lang) for r in rows[:10])
     else:
-        status = "\n".join(f"• {r.fg_item_code or r.so_no}: {status_names.with_time(r.real_status, lang) or '-'}"
-                           for r in rows[:10])
+        status = "\n".join(f"• {r.fg_item_code or r.so_no}{_status_part(r, lang)}" for r in rows[:10])
     so = rows[0].so_no or ""
     po = next((r.po_no for r in rows if getattr(r, "po_no", "")), "")  # the line that has one
     desc = (getattr(rows[0], "fg_description", "") or "") if len(items) == 1 else ""
