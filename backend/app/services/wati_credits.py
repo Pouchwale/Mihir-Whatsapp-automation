@@ -326,9 +326,16 @@ async def report(db, start: datetime, end: datetime) -> dict:
     }
 
 
+async def scheduled() -> None:
+    """The 15-minute job: only once a WATI key for credits is added - the main key is refused (403),
+    so asking with it every 15 minutes would only repeat that."""
+    if get_settings().wati_credits_token.strip():
+        await check()
+
+
 async def start(read_now: bool = True) -> None:
     """At startup: the paid-message history from the chat log (first time only), then a first reading
     so the page has a balance at once rather than in 15 minutes. Never raises."""
     await backfill()
     if read_now:
-        await check()
+        await scheduled()

@@ -60,7 +60,7 @@ def start() -> None:
     scheduler.add_job(retention.run, _backup_trigger("03:00"), id="retention", replace_existing=True,
                       misfire_grace_time=6 * 3600, coalesce=True)
     # The WATI balance, for the WATI credits page and the low-balance warning.
-    scheduler.add_job(wati_credits.check, IntervalTrigger(minutes=15), id="wati_credits", replace_existing=True,
+    scheduler.add_job(wati_credits.scheduled, IntervalTrigger(minutes=15), id="wati_credits", replace_existing=True,
                       max_instances=1, coalesce=True)
     scheduler.start()
     log.info("scheduler_started", customer_sync_cron=s.customer_sync_cron, order_refresh_minutes=s.order_refresh_minutes)

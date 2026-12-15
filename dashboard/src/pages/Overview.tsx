@@ -3,7 +3,6 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveCo
 import { api, type Overview as OverviewData, type ConversationRow, type HandoverInfo, type InsightFilters } from "../api";
 import { AssignBox, ChatPanel, Who } from "../conversation";
 import { Badge, Empty, ErrorBox, OUTCOME_TONE, Stat, ago, fmt, until, usePoll } from "../ui";
-import { CreditBox } from "./WatiCredits";
 
 // PouchWale colours: blue = the conversation moving, pink = workflows and people, yellow = waiting on
 // the customer, orange = something went wrong, green = the status reached them, ink greys = routine.
@@ -107,7 +106,6 @@ export default function Overview() {
 
       {/* ---- who wrote in, and who answered them ---- */}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-        <CreditBox />
         <Pick label="Customers who wrote in" value={t.people} sub={`${t.messages_in} in · ${t.messages_out} out`}
           on={!filters.answered && !filters.handover} onClick={() => set({ answered: "", handover: "", known: "", delivered: "", problems: "" })} />
         <Pick label="Bot handled it alone" value={t.bot_only} sub="no person, no workflow"

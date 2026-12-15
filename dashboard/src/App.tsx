@@ -3,7 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom"
 import {
   Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
   LayoutDashboard, LogOut, Menu, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
-  Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Wallet, Workflow, type LucideIcon,
+  Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Workflow, type LucideIcon,
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
 import { ChangePassword, SignIn, StepUpHost } from "./auth";
@@ -51,8 +51,8 @@ const NAV: NavGroup[] = [
     ],
   },
   { label: "Templates", items: [{ to: "/wa-templates", label: "WhatsApp templates", icon: FileText },
-    { to: "/auto-updates", label: "Order auto-updates", icon: BellRing },
-    { to: "/wati-credits", label: "WATI credits", icon: Wallet }] },
+    { to: "/auto-updates", label: "Order auto-updates", icon: BellRing }] },
+  // WATI credits (/wati-credits) is hidden for now: add { to: "/wati-credits", label: "WATI credits", icon: Wallet } back here
   {
     label: "Conversations",
     items: [
