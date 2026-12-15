@@ -384,5 +384,6 @@ async def test_updates_stay_waiting_when_wati_does_not_answer(auto, monkeypatch)
     monkeypatch.setattr(auto_updates.alerts, "notify_throttled", alert)
     await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
     u = {x.so_no: x for x in await updates()}["45231"]
-    assert u.status == "held" and "WATI did not answer" in (u.detail or "")
+    # kept, and tried again by itself at the next refresh - nobody has to press Send
+    assert u.status == "queued" and "WATI did not answer" in (u.detail or "") and "tried again" in u.detail
     assert sent_alerts == ["Order auto-updates are waiting for WATI"]

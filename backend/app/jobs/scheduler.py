@@ -53,6 +53,9 @@ def start() -> None:
     # Order auto-updates set to "once a day": India time, like the backup.
     scheduler.add_job(auto_updates.run_daily_job, _backup_trigger(auto_updates.config()["daily_time"]),
                       id="auto_updates_daily", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
+    # Order auto-updates kept outside the sending hours go out when the hours start (India time).
+    scheduler.add_job(auto_updates.run_hours_job, _backup_trigger(auto_updates.config()["hours_from"]),
+                      id="auto_updates_hours", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
     # Old chat logs, finished queue items and expired sign-ins: 03:00 India time, after the backup.
     scheduler.add_job(retention.run, _backup_trigger("03:00"), id="retention", replace_existing=True,
                       misfire_grace_time=6 * 3600, coalesce=True)
@@ -79,6 +82,12 @@ def reschedule_daily_updates() -> None:
     """The daily order-update time changed on the dashboard."""
     if scheduler.running:
         scheduler.reschedule_job("auto_updates_daily", trigger=_backup_trigger(auto_updates.config()["daily_time"]))
+
+
+def reschedule_sending_hours() -> None:
+    """The start of the order-update sending hours changed on the dashboard."""
+    if scheduler.running:
+        scheduler.reschedule_job("auto_updates_hours", trigger=_backup_trigger(auto_updates.config()["hours_from"]))
 
 
 def shutdown() -> None:

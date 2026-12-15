@@ -46,7 +46,10 @@ MODES = ("auto", "manual", "daily")  # when updates go out: at once, when a pers
 IST = timedelta(hours=5, minutes=30)  # the daily time is India time; everything stored is UTC
 DEFAULTS: dict = {"enabled": False, "watch": ["real_status"], "new_lines": False, "template": "", "language": "",
                   "params": {}, "audience": "test", "max_batch": 50, "mode": "auto", "daily_time": "18:00",
-                  "customers": [], "blocked": []}
+                  "customers": [], "blocked": [],
+                  # sending hours, India time: nothing goes out before `hours_from` or from `hours_to` on;
+                  # what comes up then is scheduled and goes out when the hours next start
+                  "hours_on": True, "hours_from": "09:00", "hours_to": "19:00"}
 NOT_WATCHABLE = {"so_no", "po_no", "fg_item_code"}  # these say WHICH line it is; a new value is a new line
 _cfg: dict = dict(DEFAULTS)
 
@@ -113,6 +116,20 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         errors["daily_time"] = "A time like 18:00 (24-hour, India time)."
     else:
         new["daily_time"] = f"{int(m[1]):02d}:{m[2]}"
+    new["hours_on"] = bool(new.get("hours_on"))
+    for f in ("hours_from", "hours_to"):
+        hm = re.fullmatch(r"(\d{1,2}):(\d{2})", str(new.get(f) or "").strip())
+        if not hm or int(hm[1]) > 23 or int(hm[2]) > 59:
+            errors["hours"] = "Sending hours need two times like 09:00 and 19:00 (24-hour, India time)."
+        else:
+            new[f] = f"{int(hm[1]):02d}:{hm[2]}"
+    if "hours" not in errors and new["hours_on"]:
+        if _mins(new["hours_from"]) >= _mins(new["hours_to"]):
+            errors["hours"] = "The start of the sending hours must be before the end (e.g. 09:00 to 19:00)."
+        elif (new.get("mode") == "daily" and "daily_time" not in errors
+              and not _mins(new["hours_from"]) <= _mins(new["daily_time"]) < _mins(new["hours_to"])):
+            errors["daily_time"] = (f"Pick a daily time inside the sending hours ({_clock(new['hours_from'])} to "
+                                    f"{_clock(new['hours_to'])}).")
     try:
         new["max_batch"] = int(new.get("max_batch"))
         if not 1 <= new["max_batch"] <= 5000:
@@ -156,11 +173,12 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         from ..jobs import scheduler  # late: the scheduler imports this module
 
         scheduler.reschedule_daily_updates()
+        scheduler.reschedule_sending_hours()
     except Exception as e:  # noqa: BLE001 - the settings are saved; a scheduler hiccup is only logged
         log.warning("auto_updates_reschedule_failed", error=str(e))
     await activity.record("settings", "auto_updates_saved", target=new["template"] or "-",
                           detail={**{k: new[k] for k in ("enabled", "watch", "new_lines", "audience", "max_batch",
-                                                         "mode", "daily_time")}, "customers": len(new["customers"]),
+                                                         "mode", "daily_time", "hours_on", "hours_from", "hours_to")}, "customers": len(new["customers"]),
                                   "never_send": len(new["blocked"])})
     return config(), {}
 
@@ -304,8 +322,10 @@ async def handle(changes: list[Change], source: str) -> list[int]:
             status, detail = "held", "Sending is set to manual: check it, then send or discard."
         elif mode == "daily":
             status, detail = "queued", f"Goes out in the daily send at {_cfg['daily_time']} (India time)."
+        elif not in_hours():
+            status, detail = "queued", out_of_hours_text()
         else:
-            status, detail = "held", None  # sent straight away below
+            status, detail = "queued", None  # sent straight away below, with anything kept for the sending hours
         for r in reach:
             r.status, r.detail = status, detail
         send_ids = [r.id for r in reach]
@@ -316,9 +336,9 @@ async def handle(changes: list[Change], source: str) -> list[int]:
                             f"more than the {_cfg['max_batch']} allowed at once, so no customer was messaged. Open "
                             "Auto updates on the dashboard to send or discard them.", level="warning", topic="order_updates")
         return ids
-    if mode in ("manual", "daily") or not send_ids:
+    if mode in ("manual", "daily") or not send_ids or not in_hours():
         return ids
-    await send(send_ids, by="auto update")
+    await release_queued(by="auto update")  # these, and any kept from outside the sending hours
     return ids
 
 
@@ -327,7 +347,10 @@ async def _keep_waiting(ids: list[int], by: str, why: str) -> None:
         for i in ids:
             u = await db.get(OrderUpdate, i)
             if u is not None and u.status in WAITING:
-                u.detail, u.handled_by = why, by  # held stays held, queued stays in the daily send
+                # held stays held; queued is tried again by itself (next refresh, or when the hours start)
+                u.detail = why if u.status == "held" else why.replace(
+                    "Send it again from Auto updates.", "It is tried again by itself, or send it now from Auto updates.")
+                u.handled_by = by
     await alerts.notify_throttled("auto_updates_wati_down", "Order auto-updates are waiting for WATI", why,
                                   level="warning", min_interval_s=3600, topic="order_updates")
     return None
@@ -351,6 +374,100 @@ def _line_key(u: OrderUpdate) -> Key:
     return (_norm(u.so_no).upper(), _norm(u.po_no).upper(), _norm(u.fg_item_code).upper())
 
 
+# ---------------- sending hours ----------------
+def _mins(hhmm: str) -> int:
+    h, m = (int(x) for x in hhmm.split(":"))
+    return h * 60 + m
+
+
+def _clock(hhmm: str) -> str:
+    """09:00 -> 9:00 AM, 19:00 -> 7:00 PM."""
+    h, m = (int(x) for x in hhmm.split(":"))
+    return f"{h % 12 or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+
+
+def in_hours(now: datetime | None = None) -> bool:
+    """Inside the sending hours (India time) - always, when they are switched off."""
+    if not _cfg.get("hours_on"):
+        return True
+    t = (now or utcnow()) + IST
+    return _mins(_cfg["hours_from"]) <= t.hour * 60 + t.minute < _mins(_cfg["hours_to"])
+
+
+def opens_text(now: datetime | None = None) -> str:
+    """When the sending hours next start: "9:00 AM" today, or "9:00 AM tomorrow" after they ended."""
+    t = (now or utcnow()) + IST
+    later_today = t.hour * 60 + t.minute < _mins(_cfg["hours_from"])
+    return _clock(_cfg["hours_from"]) + ("" if later_today else " tomorrow")
+
+
+def out_of_hours_text(now: datetime | None = None) -> str:
+    return (f"Outside the sending hours ({_clock(_cfg['hours_from'])} to {_clock(_cfg['hours_to'])}, India time): "
+            f"goes out at {opens_text(now)}.")
+
+
+async def _schedule(ids: list[int], by: str) -> None:
+    """Outside the sending hours: keep these for when the hours start, whoever pressed Send."""
+    async with session_scope() as db:
+        for i in ids:
+            u = await db.get(OrderUpdate, i)
+            if u is not None and u.status in WAITING:
+                u.status, u.detail, u.handled_by = "queued", out_of_hours_text(), by
+    log.info("order_updates_scheduled_for_hours", count=len(ids), by=by)
+
+
+async def release_queued(by: str = "sending hours started") -> int | None:
+    """Send what is waiting for the sending hours, once they are open: everything scheduled when the
+    updates go out at once or by hand, and in the once-a-day mode only a daily send that was missed.
+    Never sends while auto-updates are off or outside the hours."""
+    if not _cfg["enabled"] or not in_hours():
+        return None
+    async with session_scope() as db:
+        q = select(OrderUpdate.id).where(OrderUpdate.status == "queued")
+        if _cfg["mode"] == "daily":
+            q = q.where(OrderUpdate.created_at < last_daily_time())  # the rest wait for today's daily send
+        ids = list((await db.execute(q)).scalars())
+    if not ids:
+        return None
+    return await send_daily(by=by, only=ids)
+
+
+async def run_hours_job() -> None:
+    """The scheduler's job at the start of the sending hours. Never raises."""
+    try:
+        await release_queued()
+    except Exception as e:  # noqa: BLE001
+        log.exception("order_updates_hours_failed")
+        await alerts.notify("Order updates kept for the sending hours were not sent", f"{type(e).__name__}: {e}",
+                            topic="order_updates")
+
+
+async def recheck_held() -> None:
+    """At startup: lines held by the safety limit before it counted only the customers who would be
+    told. Those nobody would get are marked not sent; the rest go out if they are within the limit
+    (or wait for the sending hours). Never raises."""
+    try:
+        if not _cfg["enabled"]:
+            return
+        async with session_scope() as db:
+            rows = (await db.execute(select(OrderUpdate).where(
+                OrderUpdate.status == "held", OrderUpdate.detail.like("%changed in one go%")))).scalars().all()
+            reach, cache = [], {}
+            for r in rows:
+                line = await _line(db, r)
+                owners = await wa_send.owners(db, line, cache) if line is not None else []
+                if line is not None and not any(_may_get(c) for c in owners):
+                    r.status, r.detail = "no_number", _nobody(owners)
+                else:
+                    reach.append(r.id)
+        if rows:
+            log.info("order_updates_held_rechecked", held=len(rows), to_tell=len(reach))
+        if reach and len(reach) <= _cfg["max_batch"] and _cfg["mode"] == "auto":
+            await send(reach, by="auto update (held lines checked again)")
+    except Exception:  # noqa: BLE001
+        log.exception("order_updates_recheck_failed")
+
+
 def last_daily_time(now: datetime | None = None) -> datetime:
     """The most recent moment (UTC, naive like every stored time) the daily send was due."""
     now = now or utcnow()
@@ -366,6 +483,10 @@ _lock = asyncio.Lock()
 
 
 async def send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
+    if not in_hours():
+        if only:
+            await _schedule(only, by)
+        return None  # a daily send due outside the hours (a restart): release_queued sends it later
     async with _lock:
         return await _send_daily(by, only)
 
@@ -427,6 +548,8 @@ async def catch_up_daily() -> None:
         if overdue:
             log.info("order_updates_daily_catch_up", overdue=overdue)
             await send_daily(by="daily send (caught up after a restart)")
+        await recheck_held()
+        await release_queued(by="sending hours (caught up after a restart)")
     except Exception:  # noqa: BLE001
         log.exception("order_updates_daily_catch_up_failed")
 
@@ -464,7 +587,11 @@ async def _line(db, u: OrderUpdate) -> OrderCache | None:
 
 
 async def send(ids: list[int], by: str) -> int | None:
-    """Send these updates (new, or held ones a person released). Returns the broadcast id, if any."""
+    """Send these updates (new, or held ones a person released). Returns the broadcast id, if any.
+    Outside the sending hours they are scheduled for when the hours start instead."""
+    if not in_hours():
+        await _schedule(ids, by)
+        return None
     async with _lock:
         return await _send(ids, by)
 

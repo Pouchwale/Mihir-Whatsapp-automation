@@ -34,6 +34,9 @@ class SettingsIn(BaseModel):
     daily_time: str = "18:00"
     customers: list[str] = []
     blocked: list[str] = []  # "never send": wins over every audience
+    hours_on: bool = True
+    hours_from: str = "09:00"
+    hours_to: str = "19:00"
 
 
 class IdsIn(BaseModel):
@@ -86,7 +89,8 @@ async def send_held(body: IdsIn, db: AsyncSession = Depends(get_db), user: User 
     if queued:  # through the daily merge: one message per line, with its latest details
         bid = await auto_updates.send_daily(by=_who(user), only=queued) or bid
     await activity.record("bot", "order_updates_released", target=str(len(ids)), detail={"ids": ids[:200], "broadcast": bid})
-    return {"ok": True, "count": len(ids), "broadcast_id": bid}
+    later = "" if auto_updates.in_hours() else auto_updates.opens_text()  # outside the sending hours: scheduled
+    return {"ok": True, "count": len(ids), "broadcast_id": bid, "scheduled_for": later}
 
 
 @router.post("/discard")

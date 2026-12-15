@@ -117,7 +117,13 @@ def _isolate_module_state():
     wati_status._reset_for_tests()
     recovery._reset_for_tests()
     auth.reset_ip_limits()
+    # Order auto-updates keep India-time sending hours (9 AM to 7 PM by default). A test must not
+    # pass or fail by the hour it happens to run at: they are off unless a test switches them on.
+    from app.services import auto_updates
+
+    auto_updates._cfg["hours_on"] = False
     yield
+    auto_updates._cfg["hours_on"] = False
 
 
 @pytest_asyncio.fixture

@@ -480,6 +480,7 @@ export interface AutoUpdateConfig {
   params: Record<string, string>; audience: "test" | "selected" | "everyone"; max_batch: number;
   mode: "auto" | "manual" | "daily"; daily_time: string; customers: string[];
   blocked: string[];
+  hours_on: boolean; hours_from: string; hours_to: string;  // sending hours, India time
 }
 export interface AutoUpdateItem {
   id: number; at: string | null; source: string; so_no: string; po_no: string; fg_item_code: string; customer_name: string;
@@ -494,7 +495,7 @@ export const autoUpdates = {
     `/auto-updates${status ? `?status=${status}` : ""}`),
   save: (c: AutoUpdateConfig) => req<{ ok: boolean; errors: Record<string, string>; config: AutoUpdateConfig }>(
     "/auto-updates", { method: "PUT", body: JSON.stringify(c) }),
-  send: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
+  send: (ids: number[]) => req<{ ok: boolean; count: number; scheduled_for?: string }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
   discard: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/discard", { method: "POST", body: JSON.stringify({ ids }) }),
   log: (f: UpdateLogFilter, offset = 0, limit = 50) => {
     const p = new URLSearchParams({ q: f.q, status: f.status.join(","), change: f.change, from: f.from, to: f.to,

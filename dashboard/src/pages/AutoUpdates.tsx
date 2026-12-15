@@ -9,7 +9,7 @@ import { TemplateBubble, TemplateSelect, TemplateValues, guessParams, sampleValu
 const STATUS: Record<AutoUpdateItem["status"], { label: string; tone: string }> = {
   sent: { label: "sent", tone: "green" },
   held: { label: "waiting for you", tone: "amber" },
-  queued: { label: "in the daily send", tone: "blue" },
+  queued: { label: "scheduled", tone: "blue" },
   replaced: { label: "replaced by a newer change", tone: "slate" },
   discarded: { label: "discarded", tone: "slate" },
   no_number: { label: "not sent", tone: "slate" },
@@ -64,7 +64,10 @@ export default function AutoUpdates() {
     setBusy(true); setErr(null);
     try {
       const r = kind === "send" ? await autoUpdates.send(ids) : await autoUpdates.discard(ids);
-      setMsg(`${kind === "send" ? "Sending" : "Discarded"} ${r.count} update(s).`);
+      const later = "scheduled_for" in r ? r.scheduled_for : "";
+      setMsg(kind === "discard" ? `Discarded ${r.count} update(s).`
+        : later ? `It is outside the sending hours, so ${r.count} update(s) will go out at ${later} (India time).`
+        : `Sending ${r.count} update(s).`);
       setTicked(new Set());
       await data.reload();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
@@ -111,8 +114,11 @@ export default function AutoUpdates() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-display font-black uppercase text-lg leading-none">
-                In the next daily send ({saved?.daily_time} India time): {queued.length}</div>
+                {saved?.mode === "daily" ? `In the next daily send (${saved?.daily_time} India time)` : "Scheduled to go out"}: {queued.length}</div>
               <p className="text-sm font-semibold text-slate-700 mt-1">
+                {saved?.mode !== "daily" && saved?.hours_on
+                  ? `These go out by themselves when the sending hours start (${clock(saved.hours_from)} India time). `
+                  : ""}
                 A line that changes again before then gets one message with its latest details; one that changes
                 back to how it was gets none.
               </p>
@@ -196,6 +202,28 @@ export default function AutoUpdates() {
               </div>
               {errors.mode && <div className="text-xs text-rose-600 mt-1">{errors.mode}</div>}
               {errors.daily_time && <div className="text-xs text-rose-600 mt-1">{errors.daily_time}</div>}
+              <div className="mt-3 rounded-xl border-2 border-ink/15 bg-slate-50 p-3 space-y-2">
+                <label className="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold cursor-pointer">
+                  <input type="checkbox" checked={cfg.hours_on} onChange={(e) => set({ hours_on: e.target.checked })} />
+                  <span className="whitespace-nowrap">Only send between</span>
+                  <select className="input !h-8 w-28" value={cfg.hours_from} disabled={!cfg.hours_on} aria-label="Sending hours start"
+                    onChange={(e) => set({ hours_from: e.target.value })}>
+                    {HOURS.map((h) => <option key={h} value={h}>{clock(h)}</option>)}
+                  </select>
+                  and
+                  <select className="input !h-8 w-28" value={cfg.hours_to} disabled={!cfg.hours_on} aria-label="Sending hours end"
+                    onChange={(e) => set({ hours_to: e.target.value })}>
+                    {HOURS.map((h) => <option key={h} value={h}>{clock(h)}</option>)}
+                  </select>
+                  <span className="whitespace-nowrap">(India time)</span>
+                </label>
+                <p className="text-xs text-slate-600">
+                  {cfg.hours_on
+                    ? `Anything that comes up before ${clock(cfg.hours_from)} or after ${clock(cfg.hours_to)} waits, and goes out by itself at ${clock(cfg.hours_from)} - the next morning if it came up in the evening. Pressing Send outside these hours schedules it the same way.`
+                    : "Updates go out at any time of day or night."}
+                </p>
+                {errors.hours && <div className="text-xs text-rose-600">{errors.hours}</div>}
+              </div>
             </div>
 
             <div>
@@ -456,4 +484,13 @@ function UpdateLog({ fields, anything }: { fields: WaField[]; anything: boolean 
       )}
     </div>
   );
+}
+
+/** Whole and half hours for the sending-hours pickers: 00:00 ... 23:30. */
+const HOURS = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+
+/** 09:00 -> 9:00 AM, 19:00 -> 7:00 PM. */
+function clock(hhmm: string): string {
+  const [h, m] = hhmm.split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
