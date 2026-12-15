@@ -157,21 +157,27 @@ class HttpSource:
             return body, ctype
         doc, rows = page
         seen: set[int] = set()
-        while (nxt := doc.get("nextOffset")) is not None and len(seen) < MAX_PAGES:
+        # A page that cannot be read ends the load with an error, never with the rows so far: a half
+        # order table would tell customers their orders are gone, and let an older archived copy of a
+        # line win (see order_refresh.drop_older_copies) - which auto-updates would then send.
+        while (nxt := doc.get("nextOffset")) is not None:
             try:
                 nxt = int(nxt)
             except (TypeError, ValueError):
-                break
+                raise RuntimeError(f"the report gave a next page we cannot read ({str(nxt)[:40]!r})") from None
             if nxt in seen:
-                break
+                raise RuntimeError(f"the report sent page {nxt} twice - it would never end")
+            if len(seen) >= MAX_PAGES:
+                raise RuntimeError(f"the report has more than {MAX_PAGES} pages; only part of it could be read")
             seen.add(nxt)
             more, _ = await self._download(address, offset=nxt)
             nextpage = _paged(more)
             if nextpage is None:
-                break
+                raise RuntimeError(f"page {len(seen) + 1} of the report was not the usual JSON "
+                                   f"(it began: {more[:80]!r})")
             doc, extra = nextpage
             if not extra:
-                break
+                break  # an empty last page is how some reports say "that was all"
             rows.extend(extra)
         if not seen:
             return body, ctype

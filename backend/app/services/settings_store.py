@@ -148,15 +148,18 @@ DATA_FILE_TYPES = (".json", ".csv", ".txt", ".tsv", ".xlsx", ".xlsm", ".xls", ".
 
 
 def owner_changes(values: dict) -> list[str]:
-    """The owner-only settings these form values would change (unchanged ones, and a secret left
-    blank, which means "keep", are not changes)."""
+    """The owner-only settings these form values would change (unchanged ones, a secret sent as null,
+    which means "keep", and clearing a key that was never set, are not changes)."""
     cur = current_values()
     out = []
     for key, value in (values or {}).items():
         if key not in OWNER_ONLY or value is None:
             continue
         if FIELDS[key].secret:
-            if value != "":
+            # text replaces the key; "" clears it (save() stores it - the form sends null to keep one).
+            # Clearing a saved key is a change too: an admin blanking the email password stops every
+            # sign-in code, blanking an order key stops the imports.
+            if value != "" or cur.get(key):
                 out.append(key)
             continue
         try:

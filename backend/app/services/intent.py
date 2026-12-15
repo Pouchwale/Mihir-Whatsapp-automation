@@ -46,7 +46,10 @@ class Parsed:
 # real item codes carry up to 4 letters after FG: FGPO5445, FGLA16651
 _CODE = r"((?=[A-Z\-/]{0,6}\d)[A-Z0-9][A-Z0-9\-/]{2,})"
 # filler between the keyword and the code: "SO number is 45231", "so no: 45231", "SO - 45231", "PO nambar 7781"
-_FILL = r"[\s.:#=]*(?:no\.?|number|num|nambar|nmbr|code|नंबर|नम्बर|क्रमांक|कोड|નંબર|કોડ)?[\s.:#=]*(?:is|hai|che|hoy|है|છે|=|:)?[\s.:#=]*"
+# Each separator run follows a word, never another separator run: three optional runs side by side
+# backtrack in cubic time, so "PO" + a few hundred "=" froze every chat for minutes.
+_FILL = (r"[\s.:#=]*(?:(?:no\.?|number|num|nambar|nmbr|code|नंबर|नम्बर|क्रमांक|कोड|નંબર|કોડ)[\s.:#=]*)?"
+         r"(?:(?:is|hai|che|hoy|है|છે)[\s.:#=]*)?")
 # glued tokens keep their prefix: "PO-7781", "FG-2003", "SO45231", "FG 2003"
 _GLUED = re.compile(r"\b((SO|PO|FG)[-/ ]?\d[A-Z0-9\-/]*)\b", re.I)
 # FG followed by letters, then the number - the shape of the real item codes (FGPO5445, FGLA16651).
@@ -163,9 +166,12 @@ def _word_intent(t: str, step: str | None = None) -> Intent | None:
     return None
 
 
+MAX_PARSE = 500
+
+
 def regex_parse(text: str, use_labels: bool = True, step: str | None = None) -> Parsed:
     p = Parsed(raw_text=text, language=detect_language(text), source="regex")
-    t = text.strip()
+    t = text.strip()[:MAX_PARSE]  # a code is near the start; a pasted essay must not cost seconds
     if not t:
         return p
     if use_labels:

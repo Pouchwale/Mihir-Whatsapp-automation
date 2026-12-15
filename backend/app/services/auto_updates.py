@@ -272,39 +272,79 @@ async def test_order_changed(old: dict | None, new: OrderCache) -> None:
 
 async def handle(changes: list[Change], source: str) -> list[int]:
     """Write the changes down, then act on them as the sending mode says: send now (auto), wait for a
-    person (manual), or wait for the daily send (daily). Too many at once are always held."""
+    person (manual), or wait for the daily send (daily). Too many at once are always held - counting
+    only the lines someone may actually get a message about: a factory-wide status change touching
+    hundreds of other customers' lines must not hold back the picked customers' own updates."""
     if not changes:
         return []
-    held = len(changes) > _cfg["max_batch"]
     mode = _cfg["mode"]
-    if held:
-        status, detail = "held", (f"{len(changes)} lines changed in one go (the limit is {_cfg['max_batch']}), "
-                                  "so nothing was sent. Check them and send or discard.")
-    elif mode == "manual":
-        status, detail = "held", "Sending is set to manual: check it, then send or discard."
-    elif mode == "daily":
-        status, detail = "queued", f"Goes out in the daily send at {_cfg['daily_time']} (India time)."
-    else:
-        status, detail = "held", None  # sent straight away below
     async with session_scope() as db:
         rows = [OrderUpdate(source=source, so_no=c.so_no, po_no=c.po_no or None, fg_item_code=c.fg_item_code or None,
                             customer_name=c.customer_name, is_new=c.is_new, signature=c.signature(),
-                            changes=json.dumps(c.changes, ensure_ascii=False), status=status, detail=detail)
+                            changes=json.dumps(c.changes, ensure_ascii=False), status="held", detail=None)
                 for c in changes]
         db.add_all(rows)
         await db.flush()
         ids = [r.id for r in rows]
-    log.info("order_updates_found", count=len(ids), held=held, mode=mode, source=source)
+        reach: list[OrderUpdate] = []
+        owner_cache: dict = {}
+        for r in rows:
+            line = await _line(db, r)
+            owners = await wa_send.owners(db, line, owner_cache) if line is not None else []
+            if line is not None and not any(_may_get(c) for c in owners):
+                r.status, r.detail = "no_number", _nobody(owners)  # nobody to tell: never counts, never waits
+            else:
+                reach.append(r)  # a line not found (yet) is checked again when it is sent
+        held = len(reach) > _cfg["max_batch"]
+        if held:
+            status, detail = "held", (f"{len(reach)} lines that customers would be told about changed in one go "
+                                      f"(the limit is {_cfg['max_batch']}), so nothing was sent. Check them and "
+                                      "send or discard.")
+        elif mode == "manual":
+            status, detail = "held", "Sending is set to manual: check it, then send or discard."
+        elif mode == "daily":
+            status, detail = "queued", f"Goes out in the daily send at {_cfg['daily_time']} (India time)."
+        else:
+            status, detail = "held", None  # sent straight away below
+        for r in reach:
+            r.status, r.detail = status, detail
+        send_ids = [r.id for r in reach]
+    log.info("order_updates_found", count=len(ids), to_tell=len(send_ids), held=held, mode=mode, source=source)
     if held:
-        await alerts.notify(f"{len(ids)} order updates are waiting for you",
-                            f"One {source} changed {len(ids)} order lines, more than the {_cfg['max_batch']} allowed "
-                            "at once, so no customer was messaged. Open Auto updates on the dashboard to send or "
-                            "discard them.", level="warning", topic="order_updates")
+        await alerts.notify(f"{len(send_ids)} order updates are waiting for you",
+                            f"One {source} changed {len(send_ids)} order lines that customers would be told about, "
+                            f"more than the {_cfg['max_batch']} allowed at once, so no customer was messaged. Open "
+                            "Auto updates on the dashboard to send or discard them.", level="warning", topic="order_updates")
         return ids
-    if mode in ("manual", "daily"):
+    if mode in ("manual", "daily") or not send_ids:
         return ids
-    await send(ids, by="auto update")
+    await send(send_ids, by="auto update")
     return ids
+
+
+async def _keep_waiting(ids: list[int], by: str, why: str) -> None:
+    async with session_scope() as db:
+        for i in ids:
+            u = await db.get(OrderUpdate, i)
+            if u is not None and u.status in WAITING:
+                u.detail, u.handled_by = why, by  # held stays held, queued stays in the daily send
+    await alerts.notify_throttled("auto_updates_wati_down", "Order auto-updates are waiting for WATI", why,
+                                  level="warning", min_interval_s=3600, topic="order_updates")
+    return None
+
+
+def _nobody(owners: list) -> str:
+    """Why nobody gets this update - the same words the send uses."""
+    if not owners:
+        return "No customer number on the customer list for this order."
+    if all(blocked(c.phone_e164) for c in owners):
+        return (f"{len(owners)} number(s) own this order, and all are on the \"Never send\" list "
+                "(Auto updates -> Who gets them).")
+    if _cfg["audience"] == "selected":
+        return (f"{len(owners)} number(s) own this order, but none of them is one of the customers "
+                "picked under Auto updates -> Who gets them.")
+    return (f"{len(owners)} number(s) own this order, but auto updates go to test numbers only "
+            "for now (Auto updates -> Who gets them).")
 
 
 def _line_key(u: OrderUpdate) -> Key:
@@ -430,6 +470,15 @@ async def send(ids: list[int], by: str) -> int | None:
 
 
 async def _send(ids: list[int], by: str) -> int | None:
+    if _cfg["template"]:
+        cat = await wa_send.catalogue()
+        if not cat["ok"]:
+            # WATI did not answer the template list (timeout, 5xx, 429): that says nothing about the
+            # template. Keep the updates waiting so a person can send them - marking them "failed" lost
+            # them for good, since the next refresh no longer sees the change.
+            return await _keep_waiting(ids, by, f"WATI did not answer when the template list was checked "
+                                                 f"({cat['detail'][:160]}), so nothing was sent. Send it again "
+                                                 "from Auto updates.")
     tpl = await wa_send.find(_cfg["template"], _cfg["language"]) if _cfg["template"] else None
     pairs: list[tuple[str, int]] = []
     since = utcnow() - REPEAT_WINDOW
@@ -458,14 +507,7 @@ async def _send(ids: list[int], by: str) -> int | None:
             owners = await wa_send.owners(db, line)
             allowed = [c for c in owners if _may_get(c)]
             if not allowed:
-                u.status = "no_number"
-                u.detail = ("No customer number on the customer list for this order." if not owners else
-                            f"{len(owners)} number(s) own this order, and all are on the \"Never send\" list "
-                            "(Auto updates -> Who gets them)." if all(blocked(c.phone_e164) for c in owners) else
-                            (f"{len(owners)} number(s) own this order, but none of them is one of the customers "
-                             "picked under Auto updates -> Who gets them.") if _cfg["audience"] == "selected" else
-                            f"{len(owners)} number(s) own this order, but auto updates go to test numbers only "
-                            "for now (Auto updates -> Who gets them).")
+                u.status, u.detail = "no_number", _nobody(owners)
                 continue
             u.status, u.detail = "sent", None
             pairs += [(c.phone_e164, line.id) for c in allowed if (c.phone_e164, line.id) not in pairs]

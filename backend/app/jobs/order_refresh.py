@@ -169,6 +169,41 @@ async def test_fetch(settings=None) -> Preview:
     return p
 
 
+# A report that suddenly answers with far fewer rows is far more likely broken (an error page, a
+# half-finished export) than a factory that shipped half its orders in five minutes. Customers would be
+# told their orders are gone, and auto-updates would send whatever changed. So a sharp drop is refused,
+# and believed only once it has come back the same for DROP_CONFIRM refreshes in a row.
+DROP_MIN_ROWS = 20      # smaller reports swing too much to judge
+DROP_RATIO = 0.5        # fewer than half of the last good count is a drop
+DROP_CONFIRM = 3        # the same drop this many times in a row is real
+_drops: dict[str, tuple[int, int]] = {}  # report name -> (rows it now gives, times in a row)
+
+
+async def _check_drop(per_source: list[dict]) -> None:
+    async with session_scope() as db:
+        last = await db.scalar(select(SyncRun).where(SyncRun.kind == "orders", SyncRun.ok.is_(True))
+                               .order_by(SyncRun.id.desc()).limit(1))
+    before = {x.get("name") or x.get("url") or "": int(x.get("fetched") or 0)
+              for x in json.loads((last.sources if last else None) or "[]")}
+    problems = []
+    for src in per_source:
+        name = src.get("name") or src.get("url") or ""
+        had, now = before.get(name, 0), int(src.get("fetched") or 0)
+        if had < DROP_MIN_ROWS or now >= had * DROP_RATIO:
+            _drops.pop(name, None)
+            continue
+        seen, times = _drops.get(name, (-1, 0))
+        times = times + 1 if seen == now else 1
+        _drops[name] = (now, times)
+        if times < DROP_CONFIRM:
+            problems.append(f"{name or 'the report'} gave {now} rows, down from {had}")
+        else:
+            _drops.pop(name, None)  # the same for 15 minutes: believe it
+    if problems:
+        raise ValueError("; ".join(problems) + f". Refused as a likely broken report - kept the last good orders. "
+                         f"If it is right, it is taken after {DROP_CONFIRM} refreshes in a row.")
+
+
 async def run() -> SyncRun:
     s = get_settings()
     async with _lock:
@@ -199,6 +234,7 @@ async def run() -> SyncRun:
                     "the open/current one was kept"], ensure_ascii=False)
             if mr.missing:
                 raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
+            await _check_drop(per_source)
             if not mr.rows:
                 if flt.on and fr.raw_rows:
                     raise ValueError(f"the row filter left no rows ({flt.note()}); keeping last good cache")

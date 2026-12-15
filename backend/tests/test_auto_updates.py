@@ -354,3 +354,35 @@ async def test_taking_a_customer_off_never_send_lets_updates_through_again(auto,
     wati.outbox.clear()
     await refresh_with({("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}}, monkeypatch)
     assert [p["params"]["4"] for p in templates_to(MEHTA)] == ["Dispatched"]
+
+
+# From the December review of the live code
+# 2. the hold limit counted every customer's lines, not the ones anyone would be told about
+async def test_lines_nobody_would_be_told_about_do_not_hold_back_the_rest(auto, monkeypatch):
+    auto_updates._cfg["max_batch"] = 1
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},  # SHREE: test number
+                        ("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}},         # Mehta: not one
+                       monkeypatch)
+    rows = {u.so_no: u for u in await updates()}
+    assert rows["45240"].status == "no_number"  # recorded, but not counted against the limit of 1
+    assert rows["45231"].status == "sent" and len(templates_to(SHREE)) == 1
+
+
+# 5. a WATI hiccup marked every update "failed" for good
+async def test_updates_stay_waiting_when_wati_does_not_answer(auto, monkeypatch):
+    async def down(force=False):
+        return {"ok": False, "simulated": False, "templates": [], "detail": "WATI 503"}
+
+    monkeypatch.setattr(wa_send, "catalogue", down)
+    sent_alerts: list[str] = []
+
+    async def alert(key, title, *a, **k):
+        sent_alerts.append(title)
+        return True
+
+    monkeypatch.setattr(auto_updates.alerts, "notify_throttled", alert)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    u = {x.so_no: x for x in await updates()}["45231"]
+    assert u.status == "held" and "WATI did not answer" in (u.detail or "")
+    assert sent_alerts == ["Order auto-updates are waiting for WATI"]
