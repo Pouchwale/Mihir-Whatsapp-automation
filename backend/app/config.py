@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # WATI
     wati_base_url: str = "https://live-mt-server.wati.io/tenant"
     wati_token: str = ""
+    # A WATI "scoped" API key (Developers > API keys & agents) with the accountv3:read permission, for
+    # the WATI credits page only. Empty = the main key is tried.
+    wati_credits_token: str = ""
     wati_webhook_token: str = "change-me-webhook-token"
     wati_dry_run: bool | None = None  # None = auto (true when token empty)
     # Your WhatsApp Business Account id. Needed ONLY to delete a Meta-approved template; sending

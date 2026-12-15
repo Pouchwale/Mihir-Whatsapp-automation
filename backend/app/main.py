@@ -69,7 +69,7 @@ async def lifespan(app: FastAPI):
     from .services import wati_credits
 
     await wati_credits.load()
-    asyncio.create_task(wati_credits.start(read_now=not s.is_dev))
+    asyncio.create_task(wati_credits.start(read_now=not s.wati_mocked))
     worker = asyncio.create_task(queue_worker.run_forever())
     scheduler.start()
     asyncio.create_task(auto_updates.catch_up_daily())

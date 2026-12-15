@@ -83,6 +83,7 @@ async def test_a_refusal_says_why_and_keeps_no_reading(real_wati, monkeypatch, c
     monkeypatch.setattr(wati_mod, "_http", lambda: client)
     got = await wc.check()
     assert not got["ok"] and "403" in got["error"] and "accountv3:read" in got["error"]
+    assert "API keys & agents" in got["error"]  # says where to make the key that can
     async with session_scope() as db:
         assert (await db.execute(select(WatiCredit))).first() is None
 
@@ -163,3 +164,19 @@ async def test_the_page_settings_and_csv(clean):
         assert (await c.get("/admin/api/wati-credits/balance", headers=H)).json()["low_alert"] == 250.0
         assert (await c.get("/admin/api/wati-credits")).status_code in (401, 403)  # owners and admins only
         assert (await c.get("/admin/api/wati-credits?from=2026-13-01", headers=H)).status_code == 400
+
+
+async def test_the_credits_key_is_used_when_set(real_wati, monkeypatch):
+    seen = []
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers.get("authorization"))
+        return httpx.Response(200, json={"credit": 5})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(wati_mod, "_http", lambda: client)
+    monkeypatch.setattr(get_settings(), "wati_credits_token", "scoped-key")
+    assert (await wc.fetch())["ok"] and seen == ["Bearer scoped-key"]
+    from app.services import settings_store
+
+    assert "wati_credits_token" in settings_store.OWNER_ONLY and "wati_credits_token" in settings_store.SECRET_KEYS

@@ -127,6 +127,9 @@ async def fetch() -> dict:
     from .wati import WatiClient, _http
 
     headers = WatiClient()._headers()
+    own = s.wati_credits_token.strip()
+    if own:  # the scoped key made for this, when the owner added one
+        headers["Authorization"] = own if own.lower().startswith("bearer ") else f"Bearer {own}"
     problem = ""
     for url in _urls():
         try:
@@ -144,8 +147,11 @@ async def fetch() -> dict:
                 return {"ok": True, **got}
             problem = "WATI answered, but not with a balance."
         elif r.status_code in (401, 403):
-            problem = (f"WATI refused to show the balance ({r.status_code}). Your WATI plan or API key may not "
-                       "be allowed to read credits; WATI needs the api, wati_integration:read or accountv3:read permission.")
+            problem = (f"WATI refused to show the balance ({r.status_code}). " + (
+                "The WATI key for credits was refused: check it has the accountv3:read permission and belongs to this "
+                "WATI account." if own else
+                "Your main WATI key cannot read credits. In WATI open Developers > API keys & agents, create a key "
+                "with the accountv3:read permission, and paste it under 'WATI key for credits' on this page."))
         elif r.status_code == 404:
             problem = problem or "WATI has no credits address for this account (404)."
         else:

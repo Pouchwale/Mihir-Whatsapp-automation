@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Download, RefreshCw, Save, Wallet } from "lucide-react";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { watiCredits, type CreditRates, type CreditReport } from "../api";
+import { api, watiCredits, type CreditRates, type CreditReport } from "../api";
 import { Empty, ErrorBox, Stat, ago, fmt, usePoll } from "../ui";
 
 const RANGES: [string, number][] = [["Today", 1], ["7 days", 7], ["30 days", 30], ["90 days", 90]];
@@ -64,6 +64,7 @@ export default function WatiCredits() {
       </p>
       {msg && <div className="rounded-lg bg-slate-100 text-sm px-3 py-2">{msg}</div>}
       {data.last_check.ok === false && <ErrorBox msg={`Could not read the balance: ${data.last_check.error}`} />}
+      <KeyCard open={data.last_check.ok === false || !data.now} onSaved={refresh} />
 
       {/* ---- balance today ---- */}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
@@ -268,6 +269,44 @@ function RatesCard({ data, onSaved }: { data: CreditReport; onSaved: () => void 
         <span className="text-xs text-slate-500 ml-auto">The warning goes to whoever gets "WhatsApp (WATI) connection" alerts (<Link className="underline" to="/system">System</Link>).</span>
       </div>
     </div>
+  );
+}
+
+/** A WATI "scoped" API key just for reading the balance: WATI's newer API refuses the classic key. */
+function KeyCard({ open, onSaved }: { open: boolean; onSaved: () => void }) {
+  const conn = usePoll(() => api.connections(), 0);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const isSet = !!conn.data?.fields?.wati_credits_token?.is_set;
+  const save = async (value: string) => {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await api.saveConnections({ wati_credits_token: value });
+      if (!r.ok) { setMsg(Object.values(r.errors).join(" ") || "Not saved."); return; }
+      setKey(""); setMsg(value ? "Saved. Reading the balance with it…" : "Removed.");
+      await conn.reload();
+      if (value) onSaved();
+    } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <details className="card text-sm" open={open && !isSet}>
+      <summary className="cursor-pointer font-medium">WATI key for credits {isSet ? <span className="text-emerald-700 font-normal">· added</span> : <span className="text-slate-500 font-normal">· not added</span>}</summary>
+      <div className="space-y-2 pt-2">
+        <ol className="list-decimal ml-5 text-slate-600 space-y-0.5">
+          <li>In WATI, open <b>Developers → API keys &amp; agents</b> and create a new API key.</li>
+          <li>Give it the permission <span className="font-mono">accountv3:read</span> (reading only - nothing else is needed).</li>
+          <li>Paste it here and Save. It is kept encrypted and used only to read the balance. Owners only.</li>
+        </ol>
+        <div className="flex flex-wrap gap-2">
+          <input className="input flex-1 min-w-[240px] font-mono" type="password" autoComplete="off" aria-label="WATI key for credits"
+            placeholder={isSet ? "A key is saved - paste a new one to replace it" : "Paste the WATI API key"} value={key} onChange={(e) => setKey(e.target.value)} />
+          <button className="btn-primary" disabled={busy || !key.trim()} onClick={() => save(key.trim())}><Save className="w-4 h-4" /> Save</button>
+          {isSet && <button className="btn-ghost" disabled={busy} onClick={() => save("")}>Remove</button>}
+        </div>
+        {msg && <div className="text-slate-600">{msg}</div>}
+      </div>
+    </details>
   );
 }
 

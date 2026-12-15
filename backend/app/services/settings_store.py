@@ -83,6 +83,7 @@ _F = [
     # ---- conversation ----
     Field("wati_waba_id", "conversation", "str"),
     Field("wati_channel_number", "conversation", "str"),
+    Field("wati_credits_token", "conversation", "str", secret=True),
     Field("workflow_test_numbers", "conversation", "str"),
     Field("agent_handover_hours", "conversation", "int", min=0, max=720),
     Field("session_timeout_min", "conversation", "int", min=1, max=1440),
@@ -139,6 +140,7 @@ OWNER_ONLY = {
     "mail_provider", "mail_from", "mail_api_key", "smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_security",
     "otp_channel", "otp_template_name", "otp_template_param",
     "login_max_attempts", "lockout_minutes", "session_idle_minutes", "session_max_hours",
+    "wati_credits_token",
 }
 # A saved key is only ever sent to the address it was saved for: a Test with a new address and the key
 # box left blank must not carry the saved key to that new address.
