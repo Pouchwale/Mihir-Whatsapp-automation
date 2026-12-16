@@ -429,7 +429,8 @@ async def release_queued(by: str = "sending hours started") -> int | None:
         ids = list((await db.execute(q)).scalars())
     if not ids:
         return None
-    return await send_daily(by=by, only=ids)
+    # kept for the sending hours (not the once-a-day mode): every line that changed gets its latest status
+    return await send_daily(by=by, only=ids, send_back=_cfg["mode"] != "daily")
 
 
 async def run_hours_job() -> None:
@@ -482,16 +483,16 @@ def last_daily_time(now: datetime | None = None) -> datetime:
 _lock = asyncio.Lock()
 
 
-async def send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
+async def send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False) -> int | None:
     if not in_hours():
         if only:
             await _schedule(only, by)
         return None  # a daily send due outside the hours (a restart): release_queued sends it later
     async with _lock:
-        return await _send_daily(by, only)
+        return await _send_daily(by, only, send_back)
 
 
-async def _send_daily(by: str = "daily send", only: list[int] | None = None) -> int | None:
+async def _send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False) -> int | None:
     """Send everything waiting for the daily send: one message per order line, with its latest details.
     Older changes of the same line are marked replaced, and a line that changed back to how it was
     gets nothing. Returns the broadcast id, if any. The scheduled send does nothing while auto-updates
@@ -511,7 +512,7 @@ async def _send_daily(by: str = "daily send", only: list[int] | None = None) -> 
             last = group[-1]
             for u in group[:-1]:
                 u.status, u.handled_by = "replaced", by
-                u.detail = "This line changed again later; that newer change went out instead."
+                u.detail = "This line changed again later; only its latest status is sent."
             if len(group) > 1:
                 first_old: dict[str, str] = {}
                 latest: dict[str, dict] = {}
@@ -524,6 +525,11 @@ async def _send_daily(by: str = "daily send", only: list[int] | None = None) -> 
                           # a quiet stage, or nothing new to the customer (Status wording page)
                           and not (f == "real_status" and not status_names.worth_telling(first_old[f], c["new"]))]
                 is_new = any(u.is_new for u in group)
+                if not merged and not is_new and send_back:
+                    # the owner's choice: a line that changed overnight hears its latest status at the start
+                    # of the sending hours even when it came back to where it was (still never the same
+                    # status twice within 24 hours - the repeat check below)
+                    merged = [{**c, "old": first_old[f]} for f, c in latest.items()]
                 if not merged and not is_new:
                     last.status, last.handled_by = "discarded", by
                     last.detail = "It changed back to how it was before the daily send, so there was nothing to tell."

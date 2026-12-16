@@ -111,3 +111,27 @@ async def test_lines_held_by_the_old_count_are_sorted_out_at_startup(auto, monke
     rows = {u.so_no: u for u in await updates()}
     assert rows["45240"].status == "no_number"           # Mehta was never picked: not sent, not waiting
     assert rows["45231"].status == "sent" and len(templates_to(SHREE)) == 1
+
+
+async def test_a_line_that_changed_back_at_night_still_hears_its_latest_status_at_9(auto, monkeypatch):
+    """The owner's choice: any line that changed overnight gets its current status in the morning, even
+    when it came back to where it was (PPC sometimes flips a stage for one refresh)."""
+    from sqlalchemy import select
+
+    from app.db import session_scope
+    from app.models import OrderCache
+
+    async with session_scope() as db:
+        was = (await db.execute(select(OrderCache.real_status).where(
+            OrderCache.so_no == "45231", OrderCache.fg_item_code == "FG-1001"))).scalars().first()
+    hours_on()
+    at(monkeypatch, NIGHT)
+    wati.outbox.clear()
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": was}}, monkeypatch)
+    at(monkeypatch, MORNING)
+    await auto_updates.release_queued()
+    await finish()
+    sent = templates_to(SHREE)
+    assert len(sent) == 1 and sent[0]["params"]["4"] == was
+    assert sorted(u.status for u in await updates()) == ["replaced", "sent"]
