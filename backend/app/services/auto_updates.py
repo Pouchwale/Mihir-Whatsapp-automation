@@ -654,6 +654,24 @@ async def _send(ids: list[int], by: str) -> int | None:
 
 
 WAITING = ("held", "queued")  # updates a person may still send or discard
+FINISHED_UNSENT = ("replaced", "discarded")  # a person may still choose to send these after all
+
+
+async def resend(ids: list[int], by: str) -> tuple[int, int | None]:
+    """Send updates that were replaced or discarded after all (a person asked for them on the log).
+    One message per order line and number, with the line's CURRENT details - never twice for the same
+    line in one go. Only within the sending hours: outside them the 9 AM merge would discard them again.
+    Returns (how many updates, broadcast id)."""
+    async with _lock:
+        async with session_scope() as db:
+            rows = (await db.execute(select(OrderUpdate).where(
+                OrderUpdate.id.in_(ids), OrderUpdate.status.in_(FINISHED_UNSENT)))).scalars().all()
+            for u in rows:
+                u.status, u.detail, u.handled_by = "held", "Sent again by a person from the update log.", by
+            got = [u.id for u in rows]
+        if not got:
+            return 0, None
+        return len(got), await _send(got, by)
 
 
 async def _results(db, broadcast_id: int | None) -> list[dict]:

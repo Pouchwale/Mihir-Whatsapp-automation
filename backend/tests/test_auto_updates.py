@@ -387,3 +387,29 @@ async def test_updates_stay_waiting_when_wati_does_not_answer(auto, monkeypatch)
     # kept, and tried again by itself at the next refresh - nobody has to press Send
     assert u.status == "queued" and "WATI did not answer" in (u.detail or "") and "tried again" in u.detail
     assert sent_alerts == ["Order auto-updates are waiting for WATI"]
+
+
+async def test_replaced_or_discarded_updates_can_be_sent_after_all(monkeypatch):
+    from sqlalchemy import delete as _del
+
+    from app.models import OrderUpdate as OU
+    from app.services import auto_updates as au
+
+    sent: list[list[int]] = []
+
+    async def fake_send(ids, by):
+        sent.append(sorted(ids))
+        return 77
+
+    monkeypatch.setattr(au, "_send", fake_send)
+    async with session_scope() as db:
+        rows = [OU(so_no="RS1", signature=f"rs-{i}", status=s) for i, s in enumerate(("replaced", "discarded", "sent", "no_number"))]
+        db.add_all(rows)
+        await db.flush()
+        ids = [r.id for r in rows]
+    n, bid = await au.resend(ids, by="tester")
+    async with session_scope() as db:
+        states = [(await db.get(OU, i)).status for i in ids]
+        await db.execute(_del(OU).where(OU.so_no == "RS1"))
+    assert (n, bid) == (2, 77) and sent == [sorted(ids[:2])]
+    assert states == ["held", "held", "sent", "no_number"]  # only the finished-unsent ones; the rest untouched

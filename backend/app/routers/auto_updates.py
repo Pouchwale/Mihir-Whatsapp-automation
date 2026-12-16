@@ -93,6 +93,20 @@ async def send_held(body: IdsIn, db: AsyncSession = Depends(get_db), user: User 
     return {"ok": True, "count": len(ids), "broadcast_id": bid, "scheduled_for": later}
 
 
+@router.post("/resend")
+async def resend(body: IdsIn, user: User | None = Depends(require_admin)):
+    """Replaced or discarded updates, sent after all - only within the sending hours."""
+    if not auto_updates.config()["template"]:
+        raise HTTPException(400, "Choose the WhatsApp template first.")
+    if not auto_updates.in_hours():
+        raise HTTPException(400, f"It is outside the sending hours. Send these again after {auto_updates.opens_text()} (India time).")
+    n, bid = await auto_updates.resend(body.ids, by=_who(user))
+    if not n:
+        raise HTTPException(400, "None of these updates is replaced or discarded.")
+    await activity.record("bot", "order_updates_resent", target=str(n), detail={"ids": body.ids[:200], "broadcast": bid})
+    return {"ok": True, "count": n, "broadcast_id": bid}
+
+
 @router.post("/discard")
 async def discard(body: IdsIn, user: User | None = Depends(require_admin)):
     n = await auto_updates.discard(body.ids, by=_who(user))

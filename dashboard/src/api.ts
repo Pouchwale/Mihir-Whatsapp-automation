@@ -497,6 +497,8 @@ export const autoUpdates = {
     "/auto-updates", { method: "PUT", body: JSON.stringify(c) }),
   send: (ids: number[]) => req<{ ok: boolean; count: number; scheduled_for?: string }>("/auto-updates/send", { method: "POST", body: JSON.stringify({ ids }) }),
   discard: (ids: number[]) => req<{ ok: boolean; count: number }>("/auto-updates/discard", { method: "POST", body: JSON.stringify({ ids }) }),
+  /** replaced or discarded updates, sent after all (one message per line, its current details) */
+  resend: (ids: number[]) => req<{ ok: boolean; count: number; broadcast_id: number | null }>("/auto-updates/resend", { method: "POST", body: JSON.stringify({ ids }) }),
   log: (f: UpdateLogFilter, offset = 0, limit = 50) => {
     const p = new URLSearchParams({ q: f.q, status: f.status.join(","), change: f.change, from: f.from, to: f.to,
       offset: String(offset), limit: String(limit) });
