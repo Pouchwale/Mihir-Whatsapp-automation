@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, type ConversationRow, type HandoverInfo } from "../api";
+import { api, type ConversationRow, type HandoverInfo, type Overview as OverviewData } from "../api";
 import { AssignBox, ChatPanel } from "../conversation";
 import { Badge, Empty, ErrorBox, Stat, ago, fmt, usePoll } from "../ui";
 
 const RANGES: [string, number][] = [["Today", 1], ["7 days", 7], ["30 days", 30], ["90 days", 90]];
 const PAGE = 20;
 
-/** Workflows only: who went through a workflow, which workflows they used, and their recent chats.
- *  The order-status bot's own numbers (orders, customers on file, statuses delivered, sync runs) are
- *  not shown here; Data sources and Browse data still have them. */
+/** Workflows first: who went through a workflow, which workflows they used, and their recent chats.
+ *  Below them, one card says whether the order data is being fetched properly, pouch reports apart. */
 export default function Overview() {
   const [days, setDays] = useState(7);
   const [shown, setShown] = useState(PAGE);
@@ -22,6 +21,7 @@ export default function Overview() {
   const wfs = usePoll(() => api.workflows(), 30000);
   const people = usePoll(() => api.handovers(), 15000);
   const team = usePoll(() => api.team(), 60000);
+  const ov = usePoll(() => api.overview(), 30000);
 
   if (ins.error || wfs.error) return <ErrorBox msg={ins.error || wfs.error} />;
   if (!ins.data || !wfs.data) return <div className="text-slate-500">Loading…</div>;
@@ -168,6 +168,8 @@ export default function Overview() {
         )}
       </div>
 
+      {ov.data ? <OrderData data={ov.data} /> : ov.error ? <ErrorBox msg={`Order data: ${ov.error}`} /> : null}
+
       {sel && (
         <ChatPanel phone={sel} held={heldBy(sel)} onClose={() => setSel(null)}
           onAssign={() => setAssign(sel)} onChanged={refresh} />
@@ -176,6 +178,97 @@ export default function Overview() {
         <AssignBox phone={assign} current={heldBy(assign)} team={team.data ?? []} onClose={() => setAssign(null)}
           onDone={async (warning) => { if (warning) setMsg(warning); await refresh(); await team.reload(); }} />
       )}
+    </div>
+  );
+}
+
+/** "bom-pouch-archived" -> "Pouch - archived". */
+function sourceLabel(name: string): string {
+  if (!name) return "Source not recorded";
+  const words = name.split(/[-_]+/).filter((w) => w && w.toLowerCase() !== "bom");
+  const last = (words[words.length - 1] || "").toLowerCase();
+  const state = ["open", "archived", "closed", "active"].includes(last) ? words.pop() : "";
+  const what = words.map((w, i) => (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join(" / ");
+  return (what || name) + (state ? ` - ${state}` : "");
+}
+
+/** Is the order data arriving? The last refresh, each report it read (pouch reports first, with
+ *  their own subtotal), and the customer list the bot checks numbers against. */
+function OrderData({ data }: { data: OverviewData }) {
+  const run = data.last_runs.orders;
+  const cust = data.last_runs.customers;
+  const h = data.health;
+  const every = Number(data.config.order_refresh_minutes) || 0;
+  const cached = new Map((data.orders_by_source ?? []).filter((s) => !s.test).map((s) => [s.name, s]));
+  const isPouch = (n: string) => /pouch/i.test(n);
+  const srcs = [...(run?.sources ?? [])].sort((a, b) => Number(isPouch(b.name)) - Number(isPouch(a.name)));
+  const pouch = srcs.filter((s) => isPouch(s.name));
+  const total = (list: typeof srcs, k: "fetched" | "left_out" | "skipped" | "kept") => list.reduce((n, s) => n + (s[k] ?? 0), 0);
+  const inCache = (list: typeof srcs) => list.reduce((n, s) => n + (cached.get(s.name)?.rows ?? 0), 0);
+  const filterNote = (run?.warnings ?? []).find((w) => /rows kept/.test(w));
+  const cell = "td text-right tabular-nums";
+  // a refresh older than three intervals means the job has stopped, whatever the last one said
+  const late = !!run && every > 0 && Date.now() - new Date(run.started_at.endsWith("Z") ? run.started_at : run.started_at + "Z").getTime() > every * 3 * 60000;
+
+  return (
+    <div className="card p-0">
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+        <div className="font-medium text-sm">Order status data</div>
+        {!run ? <Badge tone="red">never fetched</Badge>
+          : !run.ok ? <Badge tone="red">last fetch failed</Badge>
+          : late || h.orders_stale ? <Badge tone="amber">not fetched recently</Badge>
+          : <Badge tone="green">fetching OK</Badge>}
+        <div className="text-xs text-slate-500">
+          {run ? `last fetch ${ago(run.started_at)}` : ""}{every ? ` · every ${every} min` : ""}
+          {` · ${data.counts.orders} order lines, ${data.counts.distinct_so} SO numbers cached`}
+        </div>
+      </div>
+      {run && !run.ok && <div className="px-4 pb-2"><ErrorBox msg={`${run.error ?? "failed"} - customers are still answered from the last good fetch.`} /></div>}
+
+      {srcs.length === 0 ? (
+        <Empty>{run ? "This fetch did not record each report separately." : "No order fetch has run yet."}</Empty>
+      ) : (
+        <div className="overflow-auto">
+          <table className="w-full">
+            <thead>
+              <tr>
+                <th className="th">Report</th><th className="th text-right">Fetched</th><th className="th text-right" title="Left out by the row filter on Data sources">Filtered out</th>
+                <th className="th text-right" title="No SO number or no customer">Skipped</th><th className="th text-right">Kept</th><th className="th text-right">In cache now</th>
+              </tr>
+            </thead>
+            <tbody>
+              {srcs.map((s) => (
+                <tr key={s.name + s.url} className={isPouch(s.name) ? "bg-pink-50/40" : ""}>
+                  <td className="td text-sm"><span className="font-medium">{sourceLabel(s.name)}</span>
+                    {s.fetched === 0 && <span className="ml-2"><Badge tone="amber">sent nothing</Badge></span>}</td>
+                  <td className={cell}>{s.fetched}</td><td className={cell}>{s.left_out || "-"}</td><td className={cell}>{s.skipped || "-"}</td>
+                  <td className={`${cell} font-bold`}>{s.kept}</td><td className={cell}>{cached.get(s.name)?.rows ?? 0}</td>
+                </tr>
+              ))}
+              {pouch.length > 0 && (
+                <tr className="font-bold bg-pink-50">
+                  <td className="td text-sm">Pouch only</td><td className={cell}>{total(pouch, "fetched")}</td><td className={cell}>{total(pouch, "left_out")}</td>
+                  <td className={cell}>{total(pouch, "skipped")}</td><td className={cell}>{total(pouch, "kept")}</td><td className={cell}>{inCache(pouch)}</td>
+                </tr>
+              )}
+              <tr className="font-bold">
+                <td className="td text-sm">All reports</td><td className={cell}>{total(srcs, "fetched")}</td><td className={cell}>{total(srcs, "left_out")}</td>
+                <td className={cell}>{total(srcs, "skipped")}</td><td className={cell}>{total(srcs, "kept")}</td><td className={cell}>{inCache(srcs)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="px-4 py-3 border-t border-slate-100 text-xs text-slate-600 space-y-1">
+        {filterNote && <div>Row filter: {filterNote}</div>}
+        <div>
+          Customer list: <b>{data.counts.customers}</b> customer{data.counts.customers === 1 ? "" : "s"} on file
+          {cust ? <> · last import {ago(cust.started_at)} {cust.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">failed</Badge>}
+            {cust.ok && ` (${cust.accepted} of ${cust.total_rows} rows kept)`}</> : " · never imported"}
+          {cust && !cust.ok && cust.error && <span className="text-rose-700"> · {cust.error}</span>}
+        </div>
+      </div>
     </div>
   );
 }
