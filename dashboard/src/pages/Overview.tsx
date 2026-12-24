@@ -203,9 +203,10 @@ function OrderData({ data }: { data: OverviewData }) {
   const isPouch = (n: string) => /pouch/i.test(n);
   const srcs = [...(run?.sources ?? [])].sort((a, b) => Number(isPouch(b.name)) - Number(isPouch(a.name)));
   const pouch = srcs.filter((s) => isPouch(s.name));
-  const total = (list: typeof srcs, k: "fetched" | "left_out" | "skipped" | "kept") => list.reduce((n, s) => n + (s[k] ?? 0), 0);
+  const total = (list: typeof srcs, k: "fetched" | "left_out" | "skipped" | "not_shared" | "kept") => list.reduce((n, s) => n + (s[k] ?? 0), 0);
   const inCache = (list: typeof srcs) => list.reduce((n, s) => n + (cached.get(s.name)?.rows ?? 0), 0);
   const filterNote = (run?.warnings ?? []).find((w) => /rows kept/.test(w));
+  const skip = String(data.config.orders_skip_products ?? "").split(",").filter(Boolean);
   const cell = "td text-right tabular-nums";
   // a refresh older than three intervals means the job has stopped, whatever the last one said
   const late = !!run && every > 0 && Date.now() - new Date(run.started_at.endsWith("Z") ? run.started_at : run.started_at + "Z").getTime() > every * 3 * 60000;
@@ -233,27 +234,28 @@ function OrderData({ data }: { data: OverviewData }) {
             <thead>
               <tr>
                 <th className="th">Report</th><th className="th text-right">Fetched</th><th className="th text-right" title="Left out by the row filter on Data sources">Filtered out</th>
-                <th className="th text-right" title="No SO number or no customer">Skipped</th><th className="th text-right">Kept</th><th className="th text-right">In cache now</th>
+                <th className="th text-right" title="No SO number or no customer">Skipped</th><th className="th text-right" title="A product kind switched off on Data sources">Not shared</th><th className="th text-right">Kept</th><th className="th text-right">In cache now</th>
               </tr>
             </thead>
             <tbody>
               {srcs.map((s) => (
                 <tr key={s.name + s.url} className={isPouch(s.name) ? "bg-pink-50/40" : ""}>
                   <td className="td text-sm"><span className="font-medium">{sourceLabel(s.name)}</span>
+                    {(s.not_shared ?? 0) > 0 && s.kept === 0 && <span className="ml-2"><Badge>not shared</Badge></span>}
                     {s.fetched === 0 && <span className="ml-2"><Badge tone="amber">sent nothing</Badge></span>}</td>
                   <td className={cell}>{s.fetched}</td><td className={cell}>{s.left_out || "-"}</td><td className={cell}>{s.skipped || "-"}</td>
-                  <td className={`${cell} font-bold`}>{s.kept}</td><td className={cell}>{cached.get(s.name)?.rows ?? 0}</td>
+                  <td className={cell}>{s.not_shared || "-"}</td><td className={`${cell} font-bold`}>{s.kept}</td><td className={cell}>{cached.get(s.name)?.rows ?? 0}</td>
                 </tr>
               ))}
               {pouch.length > 0 && (
                 <tr className="font-bold bg-pink-50">
                   <td className="td text-sm">Pouch only</td><td className={cell}>{total(pouch, "fetched")}</td><td className={cell}>{total(pouch, "left_out")}</td>
-                  <td className={cell}>{total(pouch, "skipped")}</td><td className={cell}>{total(pouch, "kept")}</td><td className={cell}>{inCache(pouch)}</td>
+                  <td className={cell}>{total(pouch, "skipped")}</td><td className={cell}>{total(pouch, "not_shared")}</td><td className={cell}>{total(pouch, "kept")}</td><td className={cell}>{inCache(pouch)}</td>
                 </tr>
               )}
               <tr className="font-bold">
                 <td className="td text-sm">All reports</td><td className={cell}>{total(srcs, "fetched")}</td><td className={cell}>{total(srcs, "left_out")}</td>
-                <td className={cell}>{total(srcs, "skipped")}</td><td className={cell}>{total(srcs, "kept")}</td><td className={cell}>{inCache(srcs)}</td>
+                <td className={cell}>{total(srcs, "skipped")}</td><td className={cell}>{total(srcs, "not_shared")}</td><td className={cell}>{total(srcs, "kept")}</td><td className={cell}>{inCache(srcs)}</td>
               </tr>
             </tbody>
           </table>
@@ -261,6 +263,9 @@ function OrderData({ data }: { data: OverviewData }) {
       )}
 
       <div className="px-4 py-3 border-t border-slate-100 text-xs text-slate-600 space-y-1">
+        <div>Shared with customers: {[["pouch", "Pouches"], ["label_sleeve", "Labels & sleeves"]].map(([k, label]) => (
+          <span key={k} className="mr-1.5">{skip.includes(k) ? <Badge>{label}: not shared</Badge> : <Badge tone="green">{label}: shared</Badge>}</span>
+        ))} <Link to="/imports" className="text-brand-700">change</Link></div>
         {filterNote && <div>Row filter: {filterNote}</div>}
         <div>
           Customer list: <b>{data.counts.customers}</b> customer{data.counts.customers === 1 ? "" : "s"} on file

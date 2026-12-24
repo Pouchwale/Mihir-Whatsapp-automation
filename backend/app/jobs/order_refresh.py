@@ -13,7 +13,7 @@ from ..adapters import get_source, map_rows
 from ..config import get_settings
 from ..db import session_scope
 from ..models import OrderCache, SyncRun, utcnow
-from ..services import alerts, auto_updates, backup, row_filter
+from ..services import alerts, auto_updates, backup, products, row_filter
 
 log = structlog.get_logger(__name__)
 _lock = asyncio.Lock()
@@ -148,12 +148,16 @@ async def test_fetch(settings=None) -> Preview:
         flt = _filter(fr.raw_rows, s)
         mr = map_rows(flt.rows, s.orders_column_map, s.orders_custom_columns, s.orders_match_by)
         per_source, names = by_source(fr, flt, mr, src.describe())
-        mr.rows, _ = drop_older_copies(mr.rows, names, per_source)
+        mr.rows, names = drop_older_copies(mr.rows, names, per_source)
+        skip = products.parse(s.orders_skip_products)
+        mr.rows, _ = products.keep_shared(mr.rows, names, per_source, skip)
         sample = [_sample(r, s) for r in mr.rows[:5]]
         warnings = ([flt.note()] if flt.on and not flt.error else []) + mr.warnings
         older = sum(x.get("older_copy", 0) for x in per_source)
         if older:
             warnings.append(f"{older} row(s) were an older copy of an order line also in another report - the open/current one is kept")
+        if products.note(skip):
+            warnings.append(products.note(skip))
         p = Preview(ok=not mr.missing and not flt.error, source=fr.description, headers=mr.headers, resolved=mr.resolved,
                     warnings=warnings, missing=mr.missing, total_raw=len(fr.raw_rows), mapped=len(mr.rows),
                     skipped=mr.skipped, skipped_rows=mr.skipped_rows, sample=sample, row_filter=flt.to_dict(),
@@ -225,6 +229,9 @@ async def run() -> SyncRun:
             run_row.rejected_rows = json.dumps(mr.skipped_rows, ensure_ascii=False)
             per_source, row_source = by_source(fr, flt, mr, src.describe())
             mr.rows, row_source = drop_older_copies(mr.rows, row_source, per_source)
+            skip = products.parse(s.orders_skip_products)
+            shared_before = len(mr.rows)
+            mr.rows, row_source = products.keep_shared(mr.rows, row_source, per_source, skip)
             run_row.accepted = len(mr.rows)
             run_row.sources = json.dumps(per_source, ensure_ascii=False)
             older = sum(x.get("older_copy", 0) for x in per_source)
@@ -232,10 +239,14 @@ async def run() -> SyncRun:
                 run_row.warnings = json.dumps(json.loads(run_row.warnings or "[]") + [
                     f"{older} row(s) were an older copy of an order line also in another report - "
                     "the open/current one was kept"], ensure_ascii=False)
+            if products.note(skip):
+                run_row.warnings = json.dumps(json.loads(run_row.warnings or "[]") + [products.note(skip)], ensure_ascii=False)
             if mr.missing:
                 raise ValueError(_missing_text(mr.missing, s) + f". Headers seen: {mr.headers}")
             await _check_drop(per_source)
-            if not mr.rows:
+            # every row was a switched-off product: the report is fine, so an empty cache is the truth -
+            # keeping the last one would go on sending the products the owner just switched off
+            if not mr.rows and not shared_before:
                 if flt.on and fr.raw_rows:
                     raise ValueError(f"the row filter left no rows ({flt.note()}); keeping last good cache")
                 raise ValueError("source returned 0 usable rows; keeping last good cache")

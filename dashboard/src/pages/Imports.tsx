@@ -212,6 +212,50 @@ function useConnForm() {
   return { data, error, reload, vals, set, str, num, obj, field, errors, msg, setMsg, busy, setBusy, save, draft, dirty: Object.keys(changed).length > 0 };
 }
 
+// ---------------- orders: which products customers are told about ----------------
+const PRODUCTS: [string, string][] = [["pouch", "Pouches"], ["label_sleeve", "Labels & sleeves"]];
+const kindOf = (report: string) => /pouch/i.test(report) ? "pouch" : /label|sleeve/i.test(report) ? "label_sleeve" : "";
+
+/** Tick the kinds of product the bot may talk about. The kind comes from each report's name, so the
+ *  reports in the URL box are listed under the kind they count as. */
+function ProductPicker({ f }: { f: ReturnType<typeof useConnForm> }) {
+  const skip = f.str("orders_skip_products", "").split(",").map((x) => x.trim()).filter(Boolean);
+  const reports = f.str("orders_api_url", "").split(/\s+/).filter(Boolean)
+    .map((u) => { try { return new URL(u).searchParams.get("reportId") || u.split("/").pop() || u; } catch { return u; } });
+  const toggle = (k: string) => {
+    const next = skip.includes(k) ? skip.filter((x) => x !== k) : [...skip, k];
+    if (next.length >= PRODUCTS.length) return; // at least one stays on
+    f.set("orders_skip_products", PRODUCTS.map(([key]) => key).filter((key) => next.includes(key)).join(","));
+  };
+  return (
+    <div className="border-t border-slate-100 pt-3 space-y-2">
+      <div>
+        <div className="font-medium text-sm">Products shared with customers</div>
+        <div className="text-xs text-slate-500">Untick a kind and its orders are not loaded at all: the bot, order auto-updates and
+          workflows never tell a customer about them. At least one kind stays ticked. Takes effect at the next data load after you press <b>Save</b>.</div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {PRODUCTS.map(([key, label]) => {
+          const on = !skip.includes(key);
+          const mine = reports.filter((r) => kindOf(r) === key);
+          return (
+            <label key={key} className={`cursor-pointer rounded-xl border-2 px-3 py-2 text-sm min-w-[200px] ${on ? "border-emerald-600 bg-emerald-50" : "border-slate-300 bg-white text-slate-500"}`}>
+              <input type="checkbox" className="mr-2 align-middle" checked={on} disabled={on && skip.length === PRODUCTS.length - 1}
+                onChange={() => toggle(key)} />
+              <b>{label}</b> <span className="text-xs">{on ? "shared" : "not shared"}</span>
+              <div className="text-[11px] text-slate-500 mt-0.5">{mine.length ? mine.join(", ") : "no report with this name in the URLs"}</div>
+            </label>
+          );
+        })}
+      </div>
+      {reports.some((r) => !kindOf(r)) && (
+        <div className="text-xs text-slate-500">Always shared (the name says neither): {reports.filter((r) => !kindOf(r)).join(", ")}</div>
+      )}
+      {f.errors.orders_skip_products && <div className="text-xs text-rose-600">{f.errors.orders_skip_products}</div>}
+    </div>
+  );
+}
+
 // ---------------- orders: keep only some rows ----------------
 const partsOf = (v: string) => v.split(/\s*[+,/&;|]\s*/).map((x) => x.trim().toLowerCase()).filter(Boolean);
 
@@ -406,6 +450,8 @@ function OrdersConnection() {
             <Row label="Excel sheet (optional)" hint="Leave empty for the first sheet."><Text value={f.str("orders_sheet", "")} onChange={(v) => f.set("orders_sheet", v)} /></Row>
           )}
         </div>
+
+        <ProductPicker f={f} />
 
         <RowFilter f={f} test={test} />
 

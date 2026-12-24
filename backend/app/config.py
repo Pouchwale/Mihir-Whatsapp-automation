@@ -148,6 +148,9 @@ class Settings(BaseSettings):
     orders_filter_mode: Literal["any", "all"] = "any"
     # A row with nothing in the filter column (labels and sleeves have no Panels): leave it out, or keep it.
     orders_filter_blank: Literal["leave_out", "keep"] = "leave_out"
+    # Product kinds NOT shared with customers, comma separated: pouch, label_sleeve. Empty = share all.
+    # The kind comes from the report name (services/products.py); rows of a skipped kind are not loaded.
+    orders_skip_products: str = ""
     order_refresh_minutes: int = 5
     orders_stale_minutes: int = 30
 

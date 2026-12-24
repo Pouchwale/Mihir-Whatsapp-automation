@@ -273,7 +273,7 @@ async def overview(db: AsyncSession = Depends(get_db)):
         "jobs": scheduler.jobs_info(),
         "alerts": list(alerts.recent)[-20:],
         "config": {"mode": s.app_mode, "wati_mocked": s.wati_mocked, "orders_source": s.orders_source, "orders_format": s.orders_format,
-                   "order_refresh_minutes": s.order_refresh_minutes, "customer_sync_cron": s.customer_sync_cron, "session_timeout_min": s.session_timeout_min,
+                   "order_refresh_minutes": s.order_refresh_minutes, "orders_skip_products": s.orders_skip_products, "customer_sync_cron": s.customer_sync_cron, "session_timeout_min": s.session_timeout_min,
                    "openai": bool(s.openai_api_key), "openai_paused": intent.breaker_open(),
                    "groq": bool(s.groq_api_key), "dropbox": s.dropbox_configured, "support_contact": s.support_contact},
     }

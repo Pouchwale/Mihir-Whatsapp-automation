@@ -57,6 +57,7 @@ _F = [
     Field("orders_filter_values", "orders", "str"),
     Field("orders_filter_mode", "orders", "choice", choices=("any", "all")),
     Field("orders_filter_blank", "orders", "choice", choices=("leave_out", "keep")),
+    Field("orders_skip_products", "orders", "str"),
     Field("order_refresh_minutes", "orders", "int", min=1, max=1440),
     Field("orders_stale_minutes", "orders", "int", min=2, max=10080),
     # ---- customers (SAP B1 Excel) ----
@@ -244,6 +245,16 @@ def validate(values: dict) -> tuple[dict, dict[str, str]]:
     if "customers_col_contact" in clean and not str(clean["customers_col_contact"] or "").strip():
         errors["customers_col_contact"] = ("the WhatsApp number column is the one that cannot be removed - it is how the "
                                            "bot knows who is writing")
+    if "orders_skip_products" in clean:
+        from .products import KINDS, parse
+
+        skip = parse(clean["orders_skip_products"])
+        if skip - set(KINDS):
+            errors["orders_skip_products"] = "only " + ", ".join(KINDS) + " can be switched off"
+        elif skip >= set(KINDS):
+            errors["orders_skip_products"] = "keep at least one kind of product, or customers get no order status at all"
+        else:
+            clean["orders_skip_products"] = ",".join(k for k in KINDS if k in skip)
     if any(k in clean for k in ("orders_column_map", "orders_custom_columns")):
         mapped = [v for v in (merged.get("orders_column_map") or {}).values() if str(v or "").strip()]
         if not mapped and not merged.get("orders_custom_columns"):
