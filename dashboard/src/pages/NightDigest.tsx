@@ -22,10 +22,12 @@ const SAMPLE_LINES = [
   { so_no: "34568", po_no: "PO-1204", fg_item_code: "FGLA17310", fg_description: "Label roll", real_status: "In production" },
 ];
 
-function sampleLines(fmt: string): string {
+function sampleRows(fmt: string): string[] {
   const one = (v: Record<string, string>) => fmt.replace(/\{([a-z_]+)\}/g, (m, k: string) => v[k] ?? m);
-  return SAMPLE_LINES.map((v, i) => `${i + 1}) ${one(v)}`).join("  ");
+  return SAMPLE_LINES.map((v, i) => `${i + 1}) ${one(v)}`);
 }
+const sampleLines = (fmt: string) => sampleRows(fmt).join("  ");
+const buttonOf = (t: WaTemplate | null) => t?.buttons?.find((b) => (b.type || "quick_reply").replace("-", "_").startsWith("quick") && b.text)?.text ?? "";
 
 /** The digest's own settings, saved with the rest of the auto-update settings. */
 export function DigestSettings({ cfg, set, errors, templates, clock, picker }: {
@@ -40,6 +42,7 @@ export function DigestSettings({ cfg, set, errors, templates, clock, picker }: {
       .replace("{count}", "3").replace("{lines}", sampleLines(cfg.digest_line || ""));
   }
   const usable = cfg.mode === "auto" && cfg.hours_on;
+  const button = buttonOf(tpl);
   return (
     <div className="rounded-xl border-2 border-ink p-3 space-y-3 bg-indigo-50/40">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -70,7 +73,8 @@ export function DigestSettings({ cfg, set, errors, templates, clock, picker }: {
             <div>
               <TemplateValues tpl={tpl} params={cfg.digest_params ?? {}} fields={DIGEST_FIELDS}
                 onChange={(digest_params) => set({ digest_params })}
-                hint="Put {lines} where the order lines go, {count} for how many there are." />
+                hint={button ? `This template has the button "${button}": the order lines are sent, one per line, when the customer taps it. {count} is how many there are.`
+                  : "Put {lines} where the order lines go, {count} for how many there are."} />
               {errors.digest_params && <div className="text-xs text-rose-600 mt-1">{errors.digest_params}</div>}
             </div>
           )}
@@ -85,11 +89,18 @@ export function DigestSettings({ cfg, set, errors, templates, clock, picker }: {
               ))}
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              WhatsApp allows no line break inside a value, so the lines are numbered one after another. A message holds
-              about 15 lines; more end with "… and 8 more - reply My orders to see all". The status is the order's status
-              when the digest goes out.
+              {button
+                ? `After a tap on "${button}" each order goes on its own line, with its status at that moment.`
+                : "WhatsApp allows no line break inside a template value, so here the lines are numbered one after another (about 15 fit; more end with \"… and 8 more\"). For one order per line, use a digest template with a quick-reply button such as \"See my updates\"."}
             </p>
           </div>
+          {button && (
+            <div>
+              <div className="text-xs font-extrabold uppercase tracking-[0.04em]">First line of the list</div>
+              <input className="input w-full !h-9" value={cfg.digest_list_title ?? ""} placeholder="YOUR ORDER UPDATES:"
+                onChange={(e) => set({ digest_list_title: e.target.value })} />
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2 font-semibold">
             Send the digest at
             <input type="time" className={`input w-28 !h-8 ${errors.digest_time ? "border-rose-400" : ""}`} value={cfg.digest_time}
@@ -102,6 +113,14 @@ export function DigestSettings({ cfg, set, errors, templates, clock, picker }: {
         <div className="space-y-2">
           <div className="text-xs font-extrabold uppercase tracking-[0.04em]">What the customer gets (example)</div>
           {tpl ? <TemplateBubble tpl={tpl} params={sample} /> : <Empty>Choose the digest template to see the message.</Empty>}
+          {button && (
+            <>
+              <div className="text-xs font-extrabold uppercase tracking-[0.04em] pt-2">After the customer taps "{button}"</div>
+              <pre className="whitespace-pre-wrap text-sm bg-white rounded-xl border-2 border-ink p-3 font-sans">
+                {[cfg.digest_list_title || "YOUR ORDER UPDATES:", ...sampleRows(cfg.digest_line || "")].join("\n")}
+              </pre>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -154,6 +173,10 @@ export function DigestActivity({ clock, time }: { clock: (hhmm: string) => strin
                 <button className="ml-auto text-xs underline" disabled={busy} onClick={(e) => { e.preventDefault(); send(w.phone); }}>Send this one now</button>
               </summary>
               {w.text && <pre className="mt-2 whitespace-pre-wrap text-xs bg-white rounded p-2 border border-slate-200">{w.text}</pre>}
+              {w.tap && <>
+                <div className="text-[11px] font-bold uppercase mt-2">After a tap on "{w.button}"</div>
+                <pre className="whitespace-pre-wrap text-xs bg-white rounded p-2 border border-slate-200">{w.tap}</pre>
+              </>}
             </details>
           ))}
         </div>

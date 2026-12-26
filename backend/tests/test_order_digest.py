@@ -197,3 +197,58 @@ async def test_with_the_digest_on_daytime_and_unticked_customers_keep_the_curren
     await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
     [m] = templates_to(SHREE)
     assert m["template"] == "order_status_update" and m["params"]["4"] == "Ready for Dispatch"
+
+
+# ---------------- a digest template with a "See my updates" button ----------------
+BUTTON = {**DIGEST_ON, "digest_template": "order_updates_ready", "digest_params": {"1": "{customer_name}", "2": "{count}"}}
+
+
+async def night_then_digest(monkeypatch):
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "QC Done"}}, monkeypatch)
+    at(monkeypatch, DIGEST)
+    await order_digest.run_job()
+    await finish()
+
+
+async def test_a_button_template_needs_no_lines_value_and_remembers_its_button(auto):
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    _, errors = await auto_updates.save(BUTTON, "test")
+    assert not errors, errors
+    assert auto_updates.config()["digest_button"] == "See my updates"
+
+
+async def test_tapping_see_my_updates_lists_each_order_on_its_own_line(auto, monkeypatch):
+    from tests.flow import tap
+
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    _, errors = await auto_updates.save(BUTTON, "test")
+    assert not errors, errors
+    wati.outbox.clear()
+    await night_then_digest(monkeypatch)
+    [d] = [m for m in templates_to(SHREE) if m["template"] == "order_updates_ready"]
+    assert d["params"]["2"] == "2"
+    r = await tap(SHREE, "See my updates")
+    assert r.outcome == "digest_list"
+    assert r.reply_text.split("\n") == ["YOUR ORDER UPDATES:", "1) SO 45231 · FG-1001 – Ready for Dispatch",
+                                        "2) SO 45232 · FG-1002 – QC Done"]
+
+
+async def test_the_button_text_typed_or_tapped_without_a_digest_goes_on_as_before(auto, monkeypatch):
+    from tests.flow import tap
+
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    _, errors = await auto_updates.save(BUTTON, "test")
+    assert not errors, errors
+    r = await tap(SHREE, "See my updates")          # no digest went to this number
+    assert r.outcome != "digest_list"
+
+
+async def test_a_long_tap_reply_stays_within_whatsapp_limits():
+    lines = [f"SO {40000 + i} · FGLA{17000 + i} – Ready for dispatch" for i in range(300)]
+    text = order_digest.list_text(lines)
+    assert len(text) <= 4096 and text.startswith("YOUR ORDER UPDATES:\n1) SO 40000") and "more - reply My orders" in text

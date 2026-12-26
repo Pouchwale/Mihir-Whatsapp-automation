@@ -485,8 +485,9 @@ export interface AutoUpdateConfig {
   // the night digest: what changes outside the sending hours, one message per customer at digest_time
   digest_on: boolean; digest_customers: string[]; digest_template: string; digest_language: string;
   digest_params: Record<string, string>; digest_line: string; digest_time: string;
+  digest_button?: string; digest_list_title: string;  // a template with a quick-reply button: the list sent on a tap
 }
-export interface DigestWaiting { phone: string; name: string; lines: number; text: string; error: string }
+export interface DigestWaiting { phone: string; name: string; lines: number; text: string; tap: string; button: string; error: string }
 export interface DigestSent {
   id: number; at: string | null; template: string; by: string; sent: number; failed: number;
   numbers: { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string; lines: number }[];

@@ -193,7 +193,7 @@ async def test_simulation_mode_shows_examples_and_says_so():
     async with await client() as c:
         r = (await c.get("/admin/api/wa-templates", headers=H)).json()
     assert r["ok"] is True and r["simulated"] is True and "EXAMPLE" in r["detail"]
-    assert {t["name"] for t in r["templates"]} == {"order_update", "payment_reminder", "order_status_update", "order_status_digest"}
+    assert {t["name"] for t in r["templates"]} == {"order_update", "payment_reminder", "order_status_update", "order_status_digest", "order_updates_ready"}
 
 
 @pytest.mark.asyncio

@@ -183,6 +183,21 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
                 in_row.outcome = "rate_limited"
             return ProcessResult(phone, text, None, reply, "rate_limited", None)
 
+        # The customer tapped "See my updates" on a night digest: the orders of that digest, one per
+        # line. Only that exact button, and only for a number that got a digest lately (see
+        # order_digest.answer_tap); every other message goes on below exactly as before.
+        if msg_type in INTERACTIVE_TYPES:
+            from . import order_digest
+
+            listing = await order_digest.answer_tap(db, phone, text)
+            if listing:
+                await wati.send_text(phone, listing)
+                await _log_out(db, phone, listing, "digest_list", None)
+                if in_row:
+                    in_row.outcome = "digest_list"
+                bound.info("digest_list_sent")
+                return ProcessResult(phone, text, None, listing, "digest_list", None, replies=[listing])
+
         from_audio = msg_type in AUDIO_TYPES
         voice_blocked = False  # a voice note arrived but speech-to-text is off / not configured
         if from_audio:

@@ -15,8 +15,10 @@ What it sends and when is set with the auto-update settings (auto_updates.DEFAUL
   * digest_time - when it goes out.
 
 WhatsApp does not allow a line break inside a template value, and a message is at most 1024
-characters, so the lines are numbered on one line ("1) ...  2) ...") and a long list ends with
-"... and 8 more". Each line shows the order's status as it is when the digest goes out, so a line
+characters, so in the template the lines are numbered on one line ("1) ...  2) ...") and a long list
+ends with "... and 8 more". A digest template with a quick-reply button ("See my updates") needs no
+{lines} at all: when the customer taps it, `answer_tap` replies with the list as an ordinary message,
+one order per line - the tap opens WhatsApp's 24-hour window, so no template is needed for it. Each line shows the order's status as it is when the digest goes out, so a line
 that changed three times in the night is in it once, with where it is now.
 """
 from __future__ import annotations
@@ -40,6 +42,9 @@ MORE = " … and {n} more - reply My orders to see all"
 DEFAULT_LINE = "SO {so_no} · {fg_item_code} – {real_status}"
 DEFAULT_PARAMS = {"1": "{customer_name}", "2": "{count}", "3": "{lines}"}
 DIGEST_FIELDS = (("count", "How many lines (digest)"), ("lines", "The order lines (digest)"))
+TAP_DAYS = 7              # a tap on the digest's button is answered for a week after the digest
+LIST_MAX = 3500           # the reply to the tap: WhatsApp allows 4096 characters in a message
+DEFAULT_TITLE = "YOUR ORDER UPDATES:"
 IST = timedelta(hours=5, minutes=30)
 
 
@@ -98,6 +103,47 @@ def params_for(tpl: dict, raw: dict[str, str], values: dict[str, str], lines: li
     return {k: v.replace("\x00", text) for k, v in filled.items()}
 
 
+def button_of(tpl: dict | None) -> str:
+    """The digest template's quick-reply button ("See my updates"), if it has one."""
+    for b in (tpl or {}).get("buttons") or []:
+        if b.get("type", "quick_reply").replace("-", "_") in ("quick_reply", "quickreply") and b.get("text"):
+            return str(b["text"]).strip()
+    return ""
+
+
+def list_text(lines: list[str], title: str = DEFAULT_TITLE) -> str:
+    """The reply to the button: a title, then one numbered order per line."""
+    out = [title.strip()] if title and title.strip() else []
+    used = len(out[0]) if out else 0
+    for i, text in enumerate(lines):
+        row = f"{i + 1}) {text}"
+        if used + len(row) + 1 > LIST_MAX:
+            out.append(f"… and {len(lines) - i} more - reply My orders to see all")
+            break
+        out.append(row)
+        used += len(row) + 1
+    return "\n".join(out)
+
+
+async def answer_tap(db, phone: str, text: str | None) -> str | None:
+    """The customer tapped the digest's button: the lines of their last digest, one per line, with each
+    order's status now. None when it is not that button, or no digest went to this number lately -
+    then the message goes on to the workflows and the bot as usual."""
+    button = (_cfg().get("digest_button") or "").strip().casefold()
+    if not button or not text or text.strip().casefold() != button:
+        return None
+    last = (await db.execute(select(OrderDigestItem.broadcast_id).where(
+        OrderDigestItem.phone_e164 == phone, OrderDigestItem.status == "sent",
+        OrderDigestItem.sent_at >= utcnow() - timedelta(days=TAP_DAYS))
+        .order_by(OrderDigestItem.sent_at.desc(), OrderDigestItem.id.desc()).limit(1))).scalar()
+    if last is None:
+        return None
+    items = list((await db.execute(select(OrderDigestItem).where(
+        OrderDigestItem.phone_e164 == phone, OrderDigestItem.broadcast_id == last).order_by(OrderDigestItem.id))).scalars())
+    lang = (_cfg().get("digest_language") or "en")[:2].lower()
+    return list_text(await _lines(db, items, lang), _cfg().get("digest_list_title") or DEFAULT_TITLE)
+
+
 async def template() -> dict | None:
     c = _cfg()
     return await wa_send.find(c.get("digest_template") or "", c.get("digest_language") or "") \
@@ -147,8 +193,9 @@ async def preview(phone: str | None = None) -> list[dict]:
     out = []
     for phone_, items in (await _waiting(phone)).items():
         msg = await _message(tpl, phone_, items) if tpl else None
-        out.append({"phone": phone_, "name": msg["name"] if msg else "", "lines": len(items),
-                    "text": msg["text"] if msg else "", "error": "" if tpl else "Choose the digest template."})
+        out.append({"phone": phone_, "name": msg["name"] if msg else "", "lines": len(msg["lines"]) if msg else len(items),
+                    "text": msg["text"] if msg else "", "tap": msg["tap"] if msg else "", "button": button_of(tpl),
+                    "error": "" if tpl else "Choose the digest template."})
     return out
 
 
@@ -176,19 +223,25 @@ async def _message(tpl: dict, phone: str, items: list[OrderDigestItem]) -> dict:
     """The lines (each order line once, latest status) and the filled values for one number."""
     async with session_scope() as db:
         c = await db.get(Customer, phone)
-        seen: dict[tuple, OrderDigestItem] = {}
-        for it in items:
-            seen[_key(it.so_no, it.po_no, it.fg_item_code)] = it  # the latest change of a line wins
-        lang = str(tpl.get("language") or "en")[:2].lower()
-        lines = []
-        for key, it in seen.items():
-            rows = [r for r in (await db.execute(select(OrderCache).where(OrderCache.so_no == it.so_no))).scalars()
-                    if _key(r.so_no, r.po_no, r.fg_item_code) == key]
-            lines.append(line_text(_cfg().get("digest_line") or DEFAULT_LINE, rows[0] if len(rows) == 1 else None, it, lang))
+        lines = await _lines(db, items, str(tpl.get("language") or "en")[:2].lower())
     values = {**wa_send.customer_values(phone, c), "count": str(len(lines))}
     params = params_for(tpl, _cfg().get("digest_params") or DEFAULT_PARAMS, values, lines)
     return {"name": values.get("customer_name", ""), "params": params, "lines": lines,
-            "text": wa_send.preview(tpl, params)}
+            "text": wa_send.preview(tpl, params),
+            "tap": list_text(lines, _cfg().get("digest_list_title") or DEFAULT_TITLE) if button_of(tpl) else ""}
+
+
+async def _lines(db, items: list[OrderDigestItem], lang: str) -> list[str]:
+    """Each order line once (the latest change of a line wins), worded with its status now."""
+    seen: dict[tuple, OrderDigestItem] = {}
+    for it in items:
+        seen[_key(it.so_no, it.po_no, it.fg_item_code)] = it
+    lines = []
+    for key, it in seen.items():
+        rows = [r for r in (await db.execute(select(OrderCache).where(OrderCache.so_no == it.so_no))).scalars()
+                if _key(r.so_no, r.po_no, r.fg_item_code) == key]
+        lines.append(line_text(_cfg().get("digest_line") or DEFAULT_LINE, rows[0] if len(rows) == 1 else None, it, lang))
+    return lines
 
 
 async def send(by: str = "night digest", phone: str | None = None, retry: bool = False) -> int | None:
@@ -305,6 +358,7 @@ def validate(new: dict, errors: dict[str, str], numbers) -> None:
     raw = new.get("digest_params")
     new["digest_params"] = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else dict(DEFAULT_PARAMS)
     new["digest_line"] = one_line(new.get("digest_line") or DEFAULT_LINE)[:200]
+    new["digest_list_title"] = str(new.get("digest_list_title") or "").strip()[:200]
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(new.get("digest_time") or "").strip())
     if not m or int(m[1]) > 23 or int(m[2]) > 59:
         errors["digest_time"] = "A time like 09:00 (24-hour, India time)."
@@ -329,10 +383,15 @@ async def check(new: dict, errors: dict[str, str]) -> None:
                                  f"to {auto_updates._clock(new['hours_to'])}).")
     tpl = await wa_send.find(new["digest_template"], new["digest_language"]) if new["digest_template"] else None
     if tpl is None:
+        if new["digest_template"] and new["digest_template"] == _cfg().get("digest_template") and \
+                not (await wa_send.catalogue())["ok"]:
+            return  # WATI did not answer just now: keep what was already checked and saved
         errors["digest_template"] = "Choose one of your approved WhatsApp templates for the digest."
         return
+    new["digest_button"] = button_of(tpl)
     gaps = wa_send.missing(tpl, new["digest_params"])
     if gaps:
         errors["digest_params"] = "Give every value a field or text: " + ", ".join("{{" + g + "}}" for g in gaps)
-    elif not any("{lines}" in v for v in new["digest_params"].values()):
-        errors["digest_params"] = "Put {lines} in one of the values: that is where the order lines go."
+    elif not new["digest_button"] and not any("{lines}" in v for v in new["digest_params"].values()):
+        errors["digest_params"] = ("Put {lines} in one of the values (that is where the order lines go), or use a "
+                                   "template with a quick-reply button that shows them when tapped.")

@@ -61,6 +61,11 @@ EXAMPLES = [
              "We appreciate your continued trust in PouchWale.",
      "footer": "Powered by PouchwaleTeam", "header": {"type": "TEXT", "text": "POUCHWALE | YOUR ORDER STATUS UPDATE", "link": ""},
      "buttons": []},
+    {"id": "example-5", "name": "order_updates_ready", "status": "APPROVED", "category": "UTILITY", "language": "en",
+     "body": "Hello {{1}},\n\nGreetings from PouchWale!\n\nWe currently have {{2}} order updates for you. "
+             "Tap the button below to see them.\n\nWe appreciate your continued trust in PouchWale.",
+     "footer": "Powered by PouchwaleTeam", "header": {"type": "TEXT", "text": "POUCHWALE | YOUR ORDER STATUS UPDATE", "link": ""},
+     "buttons": [{"type": "quick_reply", "text": "See my updates"}]},
 ]
 
 _VAR = re.compile(r"\{\{([A-Za-z0-9_]{1,40})\}\}")

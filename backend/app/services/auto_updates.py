@@ -54,7 +54,10 @@ DEFAULTS: dict = {"enabled": False, "watch": ["real_status"], "new_lines": False
                   # to these customers in one template at `digest_time`, instead of one message per line
                   "digest_on": False, "digest_customers": [], "digest_template": "", "digest_language": "",
                   "digest_params": {"1": "{customer_name}", "2": "{count}", "3": "{lines}"},
-                  "digest_line": "SO {so_no} · {fg_item_code} – {real_status}", "digest_time": "09:00"}
+                  "digest_line": "SO {so_no} · {fg_item_code} – {real_status}", "digest_time": "09:00",
+                  # a digest template with a quick-reply button: its text (set on save), and the first line
+                  # of the list the bot replies with when it is tapped
+                  "digest_button": "", "digest_list_title": "YOUR ORDER UPDATES:"}
 NOT_WATCHABLE = {"so_no", "po_no", "fg_item_code"}  # these say WHICH line it is; a new value is a new line
 _cfg: dict = dict(DEFAULTS)
 

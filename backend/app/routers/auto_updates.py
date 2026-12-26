@@ -45,6 +45,7 @@ class SettingsIn(BaseModel):
     digest_params: dict[str, str] | None = None
     digest_line: str | None = None
     digest_time: str | None = None
+    digest_list_title: str | None = None
 
 
 class IdsIn(BaseModel):
