@@ -32,8 +32,8 @@ import structlog
 from sqlalchemy import select
 
 from ..db import session_scope
-from ..models import Customer, OrderCache, OrderDigestItem, OrderUpdate, TemplateBroadcast, utcnow
-from . import activity, alerts, status_names, wa_send
+from ..models import Customer, MessageLog, OrderCache, OrderDigestItem, OrderUpdate, TemplateBroadcast, utcnow
+from . import activity, alerts, status_names, verify, wa_send
 
 log = structlog.get_logger(__name__)
 
@@ -125,23 +125,68 @@ def list_text(lines: list[str], title: str = DEFAULT_TITLE) -> str:
     return "\n".join(out)
 
 
+NOTHING_CHANGED = "None of your orders changed status overnight.\nSend Hi to see all your orders."
+
+
 async def answer_tap(db, phone: str, text: str | None) -> str | None:
-    """The customer tapped the digest's button: the lines of their last digest, one per line, with each
-    order's status now. None when it is not that button, or no digest went to this number lately -
-    then the message goes on to the workflows and the bot as usual."""
+    """The customer tapped the digest's button: the orders of that digest, one per line, with each
+    order's status now. The template can also be sent by hand (WhatsApp templates page, or WATI
+    itself), and then no digest is recorded: the orders that changed the night before it are looked up
+    instead, so the button never starts a workflow. None when it is not that button, when a workflow
+    offered a button with the same words, or when the number is not a customer's."""
     button = (_cfg().get("digest_button") or "").strip().casefold()
     if not button or not text or text.strip().casefold() != button:
         return None
-    last = (await db.execute(select(OrderDigestItem.broadcast_id).where(
-        OrderDigestItem.phone_e164 == phone, OrderDigestItem.status == "sent",
-        OrderDigestItem.sent_at >= utcnow() - timedelta(days=TAP_DAYS))
+    since = utcnow() - timedelta(days=TAP_DAYS)
+    sent_at = None  # when the template with this button last went to the number
+    for m in (await db.execute(select(MessageLog).where(
+            MessageLog.phone_e164 == phone, MessageLog.direction == "out", MessageLog.created_at >= since)
+            .order_by(MessageLog.id.desc()).limit(50))).scalars():
+        if m.msg_type == "template" and (m.text or "").startswith(f"[{_cfg().get('digest_template')}]"):
+            sent_at = m.created_at
+            break
+        if m.options and any(str(o.get("title") or "").strip().casefold() == button
+                             for o in json.loads(m.options).get("items") or []):
+            return None  # the bot's or a workflow's own button
+    last = (await db.execute(select(OrderDigestItem).where(
+        OrderDigestItem.phone_e164 == phone, OrderDigestItem.status == "sent", OrderDigestItem.sent_at >= since)
         .order_by(OrderDigestItem.sent_at.desc(), OrderDigestItem.id.desc()).limit(1))).scalar()
-    if last is None:
-        return None
-    items = list((await db.execute(select(OrderDigestItem).where(
-        OrderDigestItem.phone_e164 == phone, OrderDigestItem.broadcast_id == last).order_by(OrderDigestItem.id))).scalars())
+    if last is not None and (sent_at is None or last.sent_at >= sent_at - timedelta(minutes=10)):
+        items = list((await db.execute(select(OrderDigestItem).where(
+            OrderDigestItem.phone_e164 == phone, OrderDigestItem.broadcast_id == last.broadcast_id)
+            .order_by(OrderDigestItem.id))).scalars())
+    else:
+        c = await db.get(Customer, phone)
+        if c is None:
+            return None
+        items = await _night_items(db, c, sent_at or utcnow())
+        if not items:
+            return NOTHING_CHANGED
     lang = (_cfg().get("digest_language") or "en")[:2].lower()
     return list_text(await _lines(db, items, lang), _cfg().get("digest_list_title") or DEFAULT_TITLE)
+
+
+def last_night(at: datetime) -> tuple[datetime, datetime]:
+    """The last night that had ended by `at` (UTC): from the end of the sending hours to their start."""
+    def on_day(day: datetime, hhmm: str) -> datetime:
+        h, m = (int(x) for x in hhmm.split(":"))
+        return day.replace(hour=h, minute=m, second=0, microsecond=0)
+
+    t = at + IST
+    end = on_day(t, _cfg()["hours_from"])
+    if end > t:
+        end -= timedelta(days=1)
+    return on_day(end - timedelta(days=1), _cfg()["hours_to"]) - IST, end - IST
+
+
+async def _night_items(db, c: Customer, at: datetime) -> list[OrderDigestItem]:
+    """This customer's own order lines that changed in the night before `at` (not stored)."""
+    start, end = last_night(at)
+    mine = {_key(r.so_no, r.po_no, r.fg_item_code) for r in await verify.customer_orders(db, c)}
+    rows = (await db.execute(select(OrderUpdate.so_no, OrderUpdate.po_no, OrderUpdate.fg_item_code).where(
+        OrderUpdate.created_at >= start, OrderUpdate.created_at < end).order_by(OrderUpdate.id))).all()
+    keys = dict.fromkeys(tuple(r) for r in rows if _key(*r) in mine)
+    return [OrderDigestItem(phone_e164=c.phone_e164, so_no=so, po_no=po, fg_item_code=item) for so, po, item in keys]
 
 
 async def template() -> dict | None:

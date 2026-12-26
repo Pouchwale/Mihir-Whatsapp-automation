@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.db import session_scope
-from app.models import OrderDigestItem
+from app.models import MessageLog, OrderDigestItem
 from app.services import auto_updates, order_digest
 from app.services.wati import wati
 from tests.flow import SHREE
@@ -231,24 +231,111 @@ async def test_tapping_see_my_updates_lists_each_order_on_its_own_line(auto, mon
     await night_then_digest(monkeypatch)
     [d] = [m for m in templates_to(SHREE) if m["template"] == "order_updates_ready"]
     assert d["params"]["2"] == "2"
+    await stamp_messages(DIGEST)
     r = await tap(SHREE, "See my updates")
     assert r.outcome == "digest_list"
     assert r.reply_text.split("\n") == ["YOUR ORDER UPDATES:", "1) SO 45231 · FG-1001 – Ready for Dispatch",
                                         "2) SO 45232 · FG-1002 – QC Done"]
 
 
-async def test_the_button_text_typed_or_tapped_without_a_digest_goes_on_as_before(auto, monkeypatch):
-    from tests.flow import tap
-
+async def button_ready():
     async with session_scope() as db:
         await db.execute(delete(OrderDigestItem))
+        await db.execute(delete(MessageLog).where(MessageLog.phone_e164 == SHREE))
     _, errors = await auto_updates.save(BUTTON, "test")
     assert not errors, errors
-    r = await tap(SHREE, "See my updates")          # no digest went to this number
-    assert r.outcome != "digest_list"
+
+
+async def send_by_hand():
+    """WhatsApp templates -> Send to one, with a number typed for {{2}}."""
+    from app.services import wa_send
+
+    tpl = await wa_send.find("order_updates_ready", "en")
+    async with session_scope() as db:
+        r = await wa_send.send(db, SHREE, tpl, {"1": "{customer_name}", "2": "74"}, broadcast="x", by_person=True)
+    assert r["state"] == "sent", r
+
+
+async def stamp_messages(when):
+    async with session_scope() as db:
+        await db.execute(update(MessageLog).where(MessageLog.phone_e164 == SHREE).values(created_at=when))
+
+
+async def test_a_template_sent_by_hand_still_shows_last_nights_orders_and_starts_no_workflow(auto, monkeypatch):
+    from tests.flow import tap
+
+    await button_ready()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45240", "FG-2001"): {"Real Status (PPC)": "Dispatched"}}, monkeypatch)   # Mehta's
+    at(monkeypatch, DAY)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "QC Done"}}, monkeypatch)      # daytime
+    async with session_scope() as db:   # no digest is recorded for the number
+        await db.execute(delete(OrderDigestItem))
+    await send_by_hand()
+    await stamp_messages(DAY)
+    r = await tap(SHREE, "See my updates")
+    assert r.outcome == "digest_list"
+    assert r.reply_text.split("\n") == ["YOUR ORDER UPDATES:", "1) SO 45231 · FG-1001 – Ready for Dispatch"]
+    assert "45240" not in r.reply_text and "45232" not in r.reply_text
+
+
+async def test_a_tap_after_a_quiet_night_says_so_instead_of_starting_a_workflow(auto, monkeypatch):
+    from tests.flow import tap
+
+    await button_ready()
+    at(monkeypatch, DAY)
+    r = await tap(SHREE, "See my updates")
+    assert r.outcome == "digest_list" and r.reply_text == order_digest.NOTHING_CHANGED
+
+
+async def test_typed_words_unknown_numbers_and_a_workflows_own_button_go_on_as_before(auto, monkeypatch):
+    from tests.flow import UNKNOWN, send, tap
+
+    await button_ready()
+    assert (await send(SHREE, "See my updates")).outcome != "digest_list"        # typed, not tapped
+    assert (await tap(UNKNOWN, "See my updates")).outcome != "digest_list"       # not a customer
+    async with session_scope() as db:                                           # a workflow offered it
+        db.add(MessageLog(phone_e164=SHREE, direction="out", msg_type="buttons", text="?",
+                          options='{"items": [{"title": "See my updates"}]}'))
+    assert (await tap(SHREE, "See my updates")).outcome != "digest_list"
+
+
+def test_last_night_is_the_night_that_ended_before_the_message(monkeypatch):
+    monkeypatch.setitem(auto_updates._cfg, "hours_from", "09:00")
+    monkeypatch.setitem(auto_updates._cfg, "hours_to", "19:00")
+    night = (datetime(2026, 12, 14, 13, 30), datetime(2026, 12, 15, 3, 30))
+    assert order_digest.last_night(DAY) == night                                 # 11:30 AM
+    assert order_digest.last_night(datetime(2026, 12, 15, 16, 0)) == night       # 9:30 PM the same day
+    assert order_digest.last_night(datetime(2026, 12, 16, 0, 30)) == night       # 6 AM the next day
+    assert order_digest.last_night(datetime(2026, 12, 15, 3, 30)) == night       # 9:00 AM sharp
 
 
 async def test_a_long_tap_reply_stays_within_whatsapp_limits():
     lines = [f"SO {40000 + i} · FGLA{17000 + i} – Ready for dispatch" for i in range(300)]
     text = order_digest.list_text(lines)
     assert len(text) <= 4096 and text.startswith("YOUR ORDER UPDATES:\n1) SO 40000") and "more - reply My orders" in text
+
+
+async def test_hours_and_digest_starting_together_send_one_digest_and_the_tap_lists_it(auto, monkeypatch):
+    """Digest time = start of the sending hours (9:00): both jobs fire at the same second."""
+    import asyncio
+
+    from tests.flow import tap
+
+    nine = datetime(2026, 12, 15, 3, 30)
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    _, errors = await auto_updates.save({**BUTTON, "digest_time": "09:00"}, "test")
+    assert not errors, errors
+    wati.outbox.clear()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    at(monkeypatch, nine)
+    await asyncio.gather(auto_updates.run_hours_job(), order_digest.run_job())
+    await finish()
+    assert [m["template"] for m in templates_to(SHREE)] == ["order_updates_ready"]
+    await stamp_messages(nine)
+    r = await tap(SHREE, "See my updates")
+    assert r.outcome == "digest_list" and "1) SO 45231" in r.reply_text

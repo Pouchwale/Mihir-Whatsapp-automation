@@ -184,7 +184,7 @@ async def process_payload(db: AsyncSession, payload: dict, message_log_id: int |
             return ProcessResult(phone, text, None, reply, "rate_limited", None)
 
         # The customer tapped "See my updates" on a night digest: the orders of that digest, one per
-        # line. Only that exact button, and only for a number that got a digest lately (see
+        # line - also when the template was sent by hand. Only that exact button (see
         # order_digest.answer_tap); every other message goes on below exactly as before.
         if msg_type in INTERACTIVE_TYPES:
             from . import order_digest
