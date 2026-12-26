@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useState } from "react";
 import { CheckCircle2, CloudUpload, Mail, Plus, RefreshCw, RotateCcw, Send, Trash2, XCircle } from "lucide-react";
 import { api, system, type ConnField, type Recipient } from "../api";
 import { Secret } from "../ConnectionFields";
-import { Badge, Empty, ErrorBox, ago, fmt, usePoll } from "../ui";
+import { Badge, Empty, ErrorBox, ago, fmt, usePoll, Ago } from "../ui";
 import { Label } from "../auth";
 
 type Tab = "alerts" | "security" | "backups" | "whatsapp" | "recovery" | "version";
@@ -452,8 +452,8 @@ function WhatsApp() {
         </div>
         {s?.reason && <p className="text-sm font-semibold text-slate-700">{s.reason}</p>}
         <div className="grid sm:grid-cols-4 gap-3 text-sm">
-          <Fact label="Last worked" value={ago(s?.last_ok_at)} /><Fact label="Last failed" value={ago(s?.last_fail_at)} />
-          <Fact label="Last customer message in" value={ago(s?.last_inbound_at)} /><Fact label="Last check" value={ago(s?.last_check_at)} />
+          <Fact label="Last worked" value=<Ago at={s?.last_ok_at} /> /><Fact label="Last failed" value=<Ago at={s?.last_fail_at} /> />
+          <Fact label="Last customer message in" value=<Ago at={s?.last_inbound_at} /> /><Fact label="Last check" value=<Ago at={s?.last_check_at} /> />
         </div>
         <p className="text-xs font-semibold text-slate-600">Live: every message sent or received updates this at once. When nothing is happening, a light check runs every minute (Settings: WATI check interval).</p>
       </div>

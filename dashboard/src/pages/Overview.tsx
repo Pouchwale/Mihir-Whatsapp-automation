@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type ConversationRow, type HandoverInfo, type Overview as OverviewData } from "../api";
 import { AssignBox, ChatPanel } from "../conversation";
-import { Badge, Empty, ErrorBox, Stat, ago, fmt, usePoll } from "../ui";
+import { Badge, Empty, ErrorBox, Stat, ago, dur, fmt, usePoll, Ago, Elapsed, Until } from "../ui";
 
 const RANGES: [string, number][] = [["Today", 1], ["7 days", 7], ["30 days", 30], ["90 days", 90]];
 const PAGE = 20;
@@ -17,11 +17,13 @@ export default function Overview() {
   const [assign, setAssign] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   // answered=workflow keeps only numbers a workflow replied to; 500 is the server's page limit
-  const ins = usePoll(() => api.insights({ days, answered: "workflow", sort: "recent", limit: 500, offset: 0 }), 15000, [days]);
-  const wfs = usePoll(() => api.workflows(), 30000);
-  const people = usePoll(() => api.handovers(), 15000);
+  const ins = usePoll(() => api.insights({ days, answered: "workflow", sort: "recent", limit: 500, offset: 0 }), 10000, [days]);
+  const wfs = usePoll(() => api.workflows(), 15000);
+  const people = usePoll(() => api.handovers(), 5000);
+  const runs = usePoll(() => api.workflowRuns(), 5000);
+  const stats = usePoll(() => api.workflowStats(days), 10000, [days]);
   const team = usePoll(() => api.team(), 60000);
-  const ov = usePoll(() => api.overview(), 30000);
+  const ov = usePoll(() => api.overview(), 10000);
 
   if (ins.error || wfs.error) return <ErrorBox msg={ins.error || wfs.error} />;
   if (!ins.data || !wfs.data) return <div className="text-slate-500">Loading…</div>;
@@ -43,6 +45,8 @@ export default function Overview() {
       messages: usage.get(w.key)?.messages ?? 0,
       handed: mine.filter(toPerson).length,
       last,
+      now: (runs.data ?? []).filter((r) => r.workflow === w.key).length,
+      timing: stats.data?.workflows[w.key],
     };
   }).sort((a, b) => b.people - a.people || Number(b.enabled) - Number(a.enabled) || a.title.localeCompare(b.title));
 
@@ -62,7 +66,9 @@ export default function Overview() {
 
       {msg && <div className="rounded-lg bg-slate-100 text-sm px-3 py-2">{msg}</div>}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <Stat label="In a workflow right now" value={(runs.data ?? []).length}
+          sub={`${(runs.data ?? []).filter((r) => r.status === "waiting").length} waiting on a timer`} tone={(runs.data ?? []).length ? "green" : undefined} />
         <Stat label="People in a workflow" value={ins.data.totals.with_workflow} sub="different numbers" />
         <Stat label="Workflow replies" value={replies} sub="messages sent by workflows" />
         <Stat label="Went to a person" value={rows.filter(toPerson).length}
@@ -91,7 +97,50 @@ export default function Overview() {
       </div>
 
       <div className="card p-0">
-        <div className="px-4 pt-3 pb-2 font-medium text-sm">Workflows</div>
+        <div className="flex items-center gap-2 px-4 pt-3 pb-2">
+          <div className="font-medium text-sm">In a workflow right now</div>
+          <div className="text-xs text-slate-500">updates every 5 seconds; times count up live</div>
+        </div>
+        {(runs.data ?? []).length === 0 ? (
+          <Empty>Nobody is inside a workflow at the moment.</Empty>
+        ) : (
+          <div className="overflow-auto">
+            <table className="w-full">
+              <thead>
+                <tr>
+                  <th className="th">Number</th><th className="th">Customer</th><th className="th">Workflow</th><th className="th">Step now</th>
+                  <th className="th">State</th><th className="th">Started</th><th className="th">Time inside</th><th className="th">Last activity</th><th className="th"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {(runs.data ?? []).map((r) => (
+                  <tr key={r.phone} className="cursor-pointer hover:bg-slate-50" onClick={() => setSel(r.phone)} title={`Open the chat with ${r.phone}`}>
+                    <td className="td font-mono text-xs">{r.phone}</td>
+                    <td className="td text-sm">{rows.find((x) => x.phone === r.phone)?.name || <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-sm">{r.title}</td>
+                    <td className="td text-xs">{r.step || <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-xs">
+                      {r.status === "waiting" ? <Badge tone="amber">waiting · next <Until at={r.due_at} /></Badge>
+                        : r.status === "running" ? <Badge tone="blue">sending</Badge> : <Badge tone="green">waiting for the customer</Badge>}
+                    </td>
+                    <td className="td text-xs text-slate-500"><Ago at={r.started_at} /></td>
+                    <td className="td text-sm font-bold tabular-nums"><Elapsed from={r.started_at} /></td>
+                    <td className="td text-xs text-slate-500"><Ago at={r.updated_at} /></td>
+                    <td className="td text-right text-xs text-brand-700">Open chat</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="card p-0">
+        <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+          <div className="font-medium text-sm">Workflows</div>
+          <div className="text-xs text-slate-500">{stats.data?.since_log_began
+            ? <>run times counted from {fmt(stats.data.since_log_began)}</> : "run times start being counted with the next run that ends"}</div>
+        </div>
         {table.length === 0 ? (
           <Empty>No workflows yet. <Link to="/workflows" className="text-brand-700 underline">Create one</Link>.</Empty>
         ) : (
@@ -100,7 +149,9 @@ export default function Overview() {
               <thead>
                 <tr>
                   <th className="th">Name</th><th className="th">State</th><th className="th">People</th>
-                  <th className="th">Messages</th><th className="th">Went to a person</th><th className="th">Last used</th><th className="th"></th>
+                  <th className="th">In it now</th><th className="th">Messages</th><th className="th">Went to a person</th>
+                  <th className="th" title="Runs that ended in this range">Runs ended</th><th className="th">Average time</th><th className="th">Longest</th>
+                  <th className="th">Last used</th><th className="th"></th>
                 </tr>
               </thead>
               <tbody>
@@ -111,9 +162,13 @@ export default function Overview() {
                       {w.enabled ? <Badge tone="green">live</Badge> : w.published_version ? <Badge tone="amber">published, off</Badge> : <Badge>draft</Badge>}
                     </td>
                     <td className="td text-sm">{w.people}</td>
+                    <td className="td text-sm">{w.now ? <Badge tone="green">{w.now}</Badge> : <span className="text-slate-400">—</span>}</td>
                     <td className="td text-sm">{w.messages}</td>
                     <td className="td text-sm">{w.handed || <span className="text-slate-400">—</span>}</td>
-                    <td className="td text-xs text-slate-500" title={fmt(w.last)}>{w.last ? ago(w.last) : "not in this range"}</td>
+                    <td className="td text-sm" title={w.timing ? Object.entries(w.timing.outcomes).map(([k, n]) => `${k}: ${n}`).join("\n") : undefined}>{w.timing?.runs ?? <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-sm">{w.timing?.avg_seconds != null ? dur(w.timing.avg_seconds) : <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-sm">{w.timing?.max_seconds != null ? dur(w.timing.max_seconds) : <span className="text-slate-400">—</span>}</td>
+                    <td className="td text-xs text-slate-500" title={fmt(w.last)}>{<Ago at={w.last} empty={"not in this range"} />}</td>
                     <td className="td text-right text-xs"><Link to={`/workflows/${w.key}`} className="text-brand-700">Open</Link></td>
                   </tr>
                 ))}
@@ -151,7 +206,7 @@ export default function Overview() {
                       {r.with_person_now ? <Badge tone="violet">{r.assignee || "with a person"}</Badge>
                         : r.agent ? <span className="text-slate-500">was handed over</span> : <span className="text-slate-400">—</span>}
                     </td>
-                    <td className="td text-xs text-slate-500" title={fmt(r.last_at)}>{ago(r.last_at)}</td>
+                    <td className="td text-xs text-slate-500" title={fmt(r.last_at)}><Ago at={r.last_at} /></td>
                     <td className="td text-right text-xs text-brand-700">Open chat</td>
                   </tr>
                 ))}
@@ -220,7 +275,7 @@ function OrderData({ data }: { data: OverviewData }) {
           : late || h.orders_stale ? <Badge tone="amber">not fetched recently</Badge>
           : <Badge tone="green">fetching OK</Badge>}
         <div className="text-xs text-slate-500">
-          {run ? `last fetch ${ago(run.started_at)}` : ""}{every ? ` · every ${every} min` : ""}
+          {run ? <>last fetch <Ago at={run.started_at} /></> : ""}{every ? ` · every ${every} min` : ""}
           {` · ${data.counts.orders} order lines, ${data.counts.distinct_so} SO numbers cached`}
         </div>
       </div>
@@ -269,7 +324,7 @@ function OrderData({ data }: { data: OverviewData }) {
         {filterNote && <div>Row filter: {filterNote}</div>}
         <div>
           Customer list: <b>{data.counts.customers}</b> customer{data.counts.customers === 1 ? "" : "s"} on file
-          {cust ? <> · last import {ago(cust.started_at)} {cust.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">failed</Badge>}
+          {cust ? <> · last import <Ago at={cust.started_at} /> {cust.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">failed</Badge>}
             {cust.ok && ` (${cust.accepted} of ${cust.total_rows} rows kept)`}</> : " · never imported"}
           {cust && !cust.ok && cust.error && <span className="text-rose-700"> · {cust.error}</span>}
         </div>

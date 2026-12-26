@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type HandoverInfo, type TeamMember } from "../api";
 import { AssignBox, ChatPanel, Who } from "../conversation";
-import { Badge, Empty, ErrorBox, STEP_TONE, ago, fmt, usePoll } from "../ui";
+import { Badge, Empty, ErrorBox, STEP_TONE, ago, fmt, usePoll, Ago, Elapsed, Until } from "../ui";
 
 export default function Sessions() {
   const { data, error, reload } = usePoll(() => api.sessions(), 5000);
@@ -49,7 +49,7 @@ export default function Sessions() {
                   <td className="td"><Badge tone={STEP_TONE[s.step]}>{s.step}</Badge>{s.pending_value && <span className="text-xs text-slate-500 ml-1">? {s.pending_value}</span>}</td>
                   <td className="td font-mono text-xs">{s.so_no || "—"}{s.fg_code ? ` / ${s.fg_code}` : ""}{s.attempts ? <span className="text-amber-600 ml-1">({s.attempts} tries)</span> : null}</td>
                   <td className="td">{s.language}</td>
-                  <td className="td text-xs text-slate-500" title={fmt(s.updated_at)}>{ago(s.updated_at)}</td>
+                  <td className="td text-xs text-slate-500" title={fmt(s.updated_at)}><Ago at={s.updated_at} /></td>
                   <td className="td text-right text-xs text-brand-700">Open chat</td>
                 </tr>
               );})}
@@ -87,7 +87,7 @@ function WorkflowRuns() {
       <div className="px-4 pt-3 pb-1 font-medium text-sm">Inside a workflow now</div>
       <table className="w-full">
         <thead>
-          <tr><th className="th">Phone</th><th className="th">Workflow</th><th className="th">At the step</th><th className="th">Started by</th><th className="th">Updated</th><th className="th"></th></tr>
+          <tr><th className="th">Phone</th><th className="th">Workflow</th><th className="th">At the step</th><th className="th">Started by</th><th className="th">Time inside</th><th className="th">Updated</th><th className="th"></th></tr>
         </thead>
         <tbody>
           {data.map((r) => (
@@ -97,9 +97,10 @@ function WorkflowRuns() {
                 <Link className="text-brand-700 hover:underline" to={`/workflows/${r.workflow}`}>{r.title}</Link>
                 <span className="text-xs text-slate-400 ml-1">v{r.version}</span>
               </td>
-              <td className="td">{r.step || "—"}{r.status !== "active" && <span className="text-xs text-amber-700 ml-1">(in a Wait step)</span>}</td>
+              <td className="td">{r.step || "—"}{r.status === "waiting" && <span className="text-xs text-amber-700 ml-1">(in a Wait step, next <Until at={r.due_at} />)</span>}</td>
               <td className="td text-xs text-slate-600">{r.trigger || "—"}</td>
-              <td className="td text-xs text-slate-500" title={fmt(r.updated_at)}>{ago(r.updated_at)}</td>
+              <td className="td text-sm font-bold tabular-nums"><Elapsed from={r.started_at} /></td>
+              <td className="td text-xs text-slate-500"><Ago at={r.updated_at} /></td>
               <td className="td text-right"><button className="btn-ghost text-xs" onClick={() => end(r.phone)}>End</button></td>
             </tr>
           ))}
@@ -139,9 +140,9 @@ function WithAPerson({ people, onChange, onAssign }: {
                 <div className="text-slate-400">{p.source}</div>
               </td>
               <td className="td text-xs text-slate-500" title={p.assigned_at ? fmt(p.assigned_at) : ""}>
-                {p.assigned_at ? ago(p.assigned_at) : "—"}
+                {<Ago at={p.assigned_at} empty={"—"} />}
               </td>
-              <td className="td text-xs text-slate-500" title={fmt(p.started_at)}>{ago(p.started_at)}</td>
+              <td className="td text-xs text-slate-500" title={fmt(p.started_at)}><Ago at={p.started_at} /></td>
               <td className="td text-xs text-slate-500">{p.returns_at ? fmt(p.returns_at) : "only by hand"}</td>
               <td className="td text-right whitespace-nowrap">
                 <button className="btn-ghost text-xs" onClick={() => onAssign(p.phone)}>

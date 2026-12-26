@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Download, RefreshCw, Save, Wallet } from "lucide-react";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, watiCredits, type CreditRates, type CreditReport } from "../api";
-import { Empty, ErrorBox, Stat, ago, fmt, usePoll } from "../ui";
+import { Empty, ErrorBox, Stat, ago, fmt, usePoll, Ago } from "../ui";
 
 const RANGES: [string, number][] = [["Today", 1], ["7 days", 7], ["30 days", 30], ["90 days", 90]];
 const TYPES: [keyof CreditRates, string][] = [["UTILITY", "Utility (order updates)"], ["MARKETING", "Marketing"], ["AUTHENTICATION", "Sign-in codes"]];
@@ -70,7 +70,7 @@ export default function WatiCredits() {
       <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
         <Stat label="Balance now" value={data.now ? money(data.now.credit, cur) : "—"}
           tone={data.now && low !== null && data.now.credit < low ? "red" : undefined}
-          sub={data.now ? `read ${ago(data.now.at)}` : "not read yet"} />
+          sub={data.now ? <>read <Ago at={data.now.at} /></> : "not read yet"} />
         <Stat label="Free conversations left" value={data.now?.free_left ?? "—"}
           sub={data.now && data.now.welcome_credit ? `welcome credit ${money(data.now.welcome_credit, cur)}` : undefined} />
         <Stat label="Auto top-up" value={data.now?.auto_charge === true ? "On" : data.now?.auto_charge === false ? "Off" : "—"}
@@ -321,7 +321,7 @@ export function CreditBox() {
       <div className={`font-display font-black text-3xl leading-none mt-2 ${isLow ? "text-rose-600" : "text-ink"}`}>
         {data.credit === null ? "—" : money(data.credit, data.currency)}
       </div>
-      <div className="text-xs text-slate-500 mt-1">{data.at ? `updated ${ago(data.at)}` : data.error || "not read yet"}</div>
+      <div className="text-xs text-slate-500 mt-1">{data.at ? <>updated <Ago at={data.at} /></> : data.error || "not read yet"}</div>
     </Link>
   );
 }

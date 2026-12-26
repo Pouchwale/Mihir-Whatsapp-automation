@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { Lock, Plus, Trash2, Unlock, UserCog } from "lucide-react";
 import { people, type Role, type UserIn, type UserInfo } from "../api";
 import { Label } from "../auth";
-import { Badge, ErrorBox, ago, usePoll } from "../ui";
+import { Badge, ErrorBox, ago, usePoll, Ago } from "../ui";
 
 const ROLE_NOTE: Record<Role, string> = {
   owner: "Everything, including owners and admins. Signs in with phone + password + code.",
@@ -40,7 +40,7 @@ export default function People({ me }: { me: UserInfo }) {
                 <td className="td"><Badge tone={u.role === "agent" ? "slate" : u.role === "owner" ? "violet" : "amber"}>{u.role === "agent" ? "old employee" : u.role}</Badge></td>
                 <td className="td text-sm">{u.role === "agent" ? <span className="font-mono">{u.username}</span> : <>{u.phone} <span className="text-xs text-slate-600">or {u.username}</span></>}</td>
                 <td className="td text-sm">{u.email || "-"}</td>
-                <td className="td text-sm">{ago(u.last_login_at)}</td>
+                <td className="td text-sm"><Ago at={u.last_login_at} /></td>
                 <td className="td">
                   {!u.active || u.role === "agent" ? <Badge tone="slate">switched off</Badge> : u.locked ? <Badge tone="red">locked</Badge> : <Badge tone="green">active</Badge>}
                   {u.must_change_password && <div className="text-[11px] text-slate-600 mt-1">must set own password</div>}

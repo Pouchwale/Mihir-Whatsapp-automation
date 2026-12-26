@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Check, CheckStatus, Readiness, api } from "../api";
-import { ErrorBox, ago, usePoll } from "../ui";
+import { ErrorBox, ago, usePoll, Ago } from "../ui";
 
 /** What to tick in WATI -> Settings -> Webhooks, and why. Event names and eventType values are
  *  WATI's own (docs.wati.io/reference, "Webhook Events"), not this project's invention. */
@@ -96,7 +96,7 @@ export default function GoLive() {
                   {data.mode === "dev" && " · still in dev mode, so nothing is sent to WhatsApp"}
                 </div>
               </div>
-              <div className="ml-auto text-xs text-slate-500">checked {ago(data.checked_at)}</div>
+              <div className="ml-auto text-xs text-slate-500">checked <Ago at={data.checked_at} /></div>
             </div>
           </div>
 

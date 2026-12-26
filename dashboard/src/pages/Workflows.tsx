@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowDown, ArrowUp, Copy, Download, FileUp, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { ago, Empty, ErrorBox, usePoll } from "../ui";
+import { ago, Empty, ErrorBox, usePoll, Ago } from "../ui";
 import { downloadJson, readJsonFile } from "../workflow/files";
 import { AI_EXAMPLES, stageText, waitForJob } from "../workflow/ai";
 import {
@@ -191,7 +191,7 @@ export default function Workflows() {
                       <span className="text-emerald-600 text-xs">ready</span>
                     )}
                   </td>
-                  <td className="td text-slate-500">{w.updated_at ? ago(w.updated_at) : "—"}</td>
+                  <td className="td text-slate-500">{<Ago at={w.updated_at} empty={"—"} />}</td>
                   <td className="td">
                     <div className="flex justify-end gap-1">
                       <button className="btn-ghost !h-8 !w-8 !px-0" title="Rename" aria-label={`Rename ${w.title}`}

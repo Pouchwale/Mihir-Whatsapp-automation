@@ -6,7 +6,7 @@ the order-status bot.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from sqlalchemy import select
@@ -261,6 +261,14 @@ async def routing():
 async def runs():
     """Customers inside a workflow right now."""
     return await runtime.active_runs()
+
+
+@router.get("/stats")
+async def run_stats(days: int = Query(7, ge=1, le=365)):
+    """How long each workflow's runs took, for the runs that ended in the last `days` days."""
+    from ..services.workflow import history
+
+    return {"days": days, "since_log_began": await history.log_began(), "workflows": await history.stats(days)}
 
 
 @router.delete("/runs/{phone}")

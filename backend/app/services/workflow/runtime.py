@@ -36,6 +36,7 @@ from ...config import get_settings
 from ...db import session_scope
 from ...models import MessageLog, NewCustomer, Session, Workflow, WorkflowRun, WorkflowVersion, utcnow
 from .. import alerts, bot_mode, handover, menus, replies
+from . import history
 from .. import team
 from .. import repeat
 from .. import status_names
@@ -490,6 +491,8 @@ async def _start(conv: _Conv, run: WorkflowRun | None, wf: LiveWorkflow, how: st
     if run is None:
         run = WorkflowRun(phone_e164=conv.phone, workflow_key=wf.key, version=wf.version)
         conv.db.add(run)
+    elif run.status != "done":  # a run still open is replaced: end it so its time is kept
+        _finish(run, f"went on to {wf.key}")
     run.workflow_key, run.version, run.status, run.due_at = wf.key, wf.version, "active", None
     run.trigger, run.started_at, run.state = how[:80], utcnow(), "{}"
     conv.run = run
@@ -590,8 +593,7 @@ async def _remember_new_customer(conv: _Conv, wf: LiveWorkflow, state: engine.Ru
 
 def _finish(run: WorkflowRun, why: str, at: datetime | None = None) -> None:
     log.info("workflow_finished", phone=run.phone_e164, workflow=run.workflow_key, why=why)
-    run.status, run.due_at = "done", None
-    run.last_key, run.last_finished_at = run.workflow_key, at or utcnow()
+    history.close(run, why, at)
 
 
 async def _order_status_menu(conv: _Conv, language: str) -> None:
@@ -712,9 +714,9 @@ async def resume_due(limit: int = 20) -> int:
     now = utcnow()
     async with session_scope() as db:
         # a resume that crashed half way must not park a customer for ever
-        await db.execute(update(WorkflowRun).where(WorkflowRun.status == "running",
-                                                   WorkflowRun.updated_at < now - timedelta(minutes=5))
-                         .values(status="done", last_finished_at=now))
+        for stuck in (await db.execute(select(WorkflowRun).where(
+                WorkflowRun.status == "running", WorkflowRun.updated_at < now - timedelta(minutes=5)))).scalars():
+            _finish(stuck, "stuck for 5 minutes", at=now)
         phones = (await db.execute(select(WorkflowRun.phone_e164).where(
             WorkflowRun.status == "waiting", WorkflowRun.due_at <= now).order_by(WorkflowRun.due_at).limit(limit))).scalars().all()
     resumed = 0

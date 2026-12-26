@@ -247,6 +247,23 @@ class WorkflowRun(Base):
     last_finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class WorkflowRunLog(Base):
+    """One finished workflow run: who, which workflow, when it started and ended, and why it ended.
+
+    `workflow_runs` holds only where each customer is now and is overwritten by their next run, so
+    how long runs take is kept here. Written when a run ends (services/workflow/history.py)."""
+
+    __tablename__ = "workflow_run_log"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    phone_e164: Mapped[str] = mapped_column(String(15), index=True)
+    workflow_key: Mapped[str] = mapped_column(String(60), index=True)
+    version: Mapped[int | None] = mapped_column(Integer)
+    trigger: Mapped[str | None] = mapped_column(String(80))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(120))
+
+
 class AgentHandover(Base):
     """A person has the chat, so the bot stays quiet for this customer until it is handed back
     (services/handover.py says when)."""

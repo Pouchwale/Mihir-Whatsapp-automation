@@ -6,26 +6,66 @@ export function fmt(dt: string | null | undefined): string {
   if (isNaN(d.getTime())) return dt;
   return d.toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" });
 }
+const ms = (dt: string) => new Date(dt.endsWith("Z") || dt.includes("+") ? dt : dt + "Z").getTime();
+
+/** A length of time in words: "45s", "4m 12s", "3h 5m", "2d 4h". */
+export function dur(seconds: number | null | undefined): string {
+  if (seconds == null || isNaN(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
 export function ago(dt: string | null | undefined): string {
   if (!dt) return "never";
-  const d = new Date(dt.endsWith("Z") || dt.includes("+") ? dt : dt + "Z").getTime();
-  const s = Math.max(0, Math.round((Date.now() - d) / 1000));
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
+  const d = ms(dt);
+  if (isNaN(d)) return "—";
+  return `${dur((Date.now() - d) / 1000)} ago`;
+}
+
+// One clock for the whole dashboard: every live time on screen moves on the same second, and the
+// clock stops when nothing on the page shows one.
+const ticks = new Set<() => void>();
+let clock: number | undefined;
+/** Re-renders the caller every second. */
+export function useNow(): number {
+  const [, setN] = useState(0);
+  useEffect(() => {
+    const tick = () => setN((n) => n + 1);
+    ticks.add(tick);
+    if (clock === undefined) clock = window.setInterval(() => ticks.forEach((t) => t()), 1000);
+    return () => {
+      ticks.delete(tick);
+      if (!ticks.size && clock !== undefined) { clearInterval(clock); clock = undefined; }
+    };
+  }, []);
+  return Date.now();
+}
+/** "4m 12s ago", counting up every second; the exact time on hover. */
+export function Ago({ at, empty = "never" }: { at: string | null | undefined; empty?: ReactNode }) {
+  useNow();
+  if (!at) return <>{empty}</>;
+  return <span title={fmt(at)}>{ago(at)}</span>;
+}
+/** "in 3m 10s", counting down every second. */
+export function Until({ at }: { at: string | null | undefined }) {
+  useNow();
+  return <span title={at ? fmt(at) : undefined}>{until(at)}</span>;
+}
+/** How long since `from` (or between `from` and `to`), counting up while it is still going. */
+export function Elapsed({ from, to }: { from: string | null | undefined; to?: string | null }) {
+  useNow();
+  if (!from) return <>—</>;
+  return <>{dur(((to ? ms(to) : Date.now()) - ms(from)) / 1000)}</>;
 }
 /** Time left until a moment in the future: "in 4m". `ago` cannot do this - it rounds the future to 0s. */
 export function until(dt: string | null | undefined): string {
   if (!dt) return "—";
-  const d = new Date(dt.endsWith("Z") || dt.includes("+") ? dt : dt + "Z").getTime();
-  const s = Math.round((d - Date.now()) / 1000);
-  if (isNaN(s)) return "—";
-  if (s <= 0) return "due now";
-  if (s < 60) return `in ${s}s`;
-  if (s < 3600) return `in ${Math.round(s / 60)}m`;
-  if (s < 86400) return `in ${Math.round(s / 3600)}h`;
-  return `in ${Math.round(s / 86400)}d`;
+  const left = Math.round((ms(dt) - Date.now()) / 1000);
+  if (isNaN(left)) return "—";
+  if (left <= 0) return "due now";
+  return `in ${dur(left)}`;
 }
 
 // --- Unsaved edits -------------------------------------------------------------------------
@@ -69,6 +109,11 @@ export function useUnsavedGuard(dirty: boolean) {
   }, [dirty]);
 }
 
+// When the dashboard last heard from the server, for the Live mark in the top bar.
+export const sync = { ok: 0, failed: 0 };
+
+/** Loads now, then every `ms`. Paused while the browser tab is hidden (nobody is looking, and the
+ *  server is spared), and loaded again the moment the tab is shown. */
 export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,8 +126,10 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
         setData(d);
         setError(null);
       }
+      sync.ok = Date.now();
     } catch (e) {
       if (alive.current) setError((e as Error).message);
+      sync.failed = Date.now();
     } finally {
       if (alive.current) setLoading(false);
     }
@@ -90,10 +137,13 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
   useEffect(() => {
     alive.current = true;
     load();
-    const id = ms > 0 ? setInterval(load, ms) : undefined;
+    const id = ms > 0 ? setInterval(() => { if (!document.hidden) load(); }, ms) : undefined;
+    const shown = () => { if (ms > 0 && !document.hidden) load(); };
+    document.addEventListener("visibilitychange", shown);
     return () => {
       alive.current = false;
       if (id) clearInterval(id);
+      document.removeEventListener("visibilitychange", shown);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
@@ -158,5 +208,21 @@ export function Diff({ a, b }: { a: string; b: string }) {
       <div><span className="text-slate-400 w-10 inline-block">Excel</span>{show(a)}</div>
       <div><span className="text-slate-400 w-10 inline-block">API</span>{show(b)}</div>
     </div>
+  );
+}
+
+/** "● Live · updated 3s ago" in the top bar; amber when nothing has come back for 30 seconds. */
+export function LiveMark() {
+  const now = useNow();
+  if (!sync.ok && !sync.failed) return null;
+  const since = sync.ok ? Math.round((now - sync.ok) / 1000) : Infinity;
+  const fresh = since <= 30 && sync.ok >= sync.failed;
+  return (
+    <span className={`badge !py-1 border-2 border-ink ${fresh ? "bg-emerald-50 text-emerald-800" : "bg-pw-yellow text-ink"}`}
+      title={sync.ok ? `Last data from the server: ${new Date(sync.ok).toLocaleTimeString()}` : "No data from the server yet"}>
+      <span className={`w-2 h-2 rounded-full ${fresh ? "bg-emerald-500 animate-pulse" : "bg-ink"}`} />
+      <span className="hidden xl:inline">{fresh ? `Live · updated ${dur(since)} ago` : sync.ok ? `Not updating · last ${dur(since)} ago` : "Not updating"}</span>
+      <span className="xl:hidden">{fresh ? "Live" : "Paused"}</span>
+    </span>
   );
 }

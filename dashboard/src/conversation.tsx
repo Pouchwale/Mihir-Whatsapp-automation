@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, SessionDetail, type HandoverInfo, type TeamMember } from "./api";
 import MenuPreview from "./MenuPreview";
-import { Badge, Empty, OUTCOME_TONE, STEP_TONE, ago, fmt, usePoll } from "./ui";
+import { Badge, Empty, OUTCOME_TONE, STEP_TONE, ago, fmt, usePoll, Ago } from "./ui";
 
 const FACT_LABELS: Record<string, string> = {
   step: "Step", so_no: "SO number", fg_code: "Item code", po_no: "PO number", pending: "Waiting for",
@@ -107,7 +107,7 @@ export function ChatPanel({ phone, held, onClose, onAssign, onChanged }: {
           {held && (
             <span className="text-xs text-slate-600">
               with <b>{held.assignee || "a person"}</b>
-              {held.assigned_at && <span className="text-slate-400"> · since {ago(held.assigned_at)}</span>}
+              {held.assigned_at && <span className="text-slate-400"> · since <Ago at={held.assigned_at} /></span>}
               {held.wati_target && <span className="text-slate-400"> · {held.wati_target} in WATI</span>}
               {held.source && <span className="text-slate-400"> · handed over by {held.source}</span>}
             </span>

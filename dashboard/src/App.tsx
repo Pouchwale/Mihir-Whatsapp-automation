@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
 import { ChangePassword, SignIn, StepUpHost } from "./auth";
-import { confirmLeave } from "./ui";
+import { confirmLeave, LiveMark } from "./ui";
 import logoPink from "./assets/pouchwale-logo-pink.png";
 import ActivityPage from "./pages/Activity";
 import Data from "./pages/Data";
@@ -349,6 +349,7 @@ export default function App() {
             </div>
             <div className="ml-auto flex items-center gap-1.5 lg:gap-2.5 min-w-0">
               <span className="hidden sm:contents">
+                <LiveMark />
                 <ModePill mode={mode} />
                 {isAdmin && <WatiBadge />}
               </span>

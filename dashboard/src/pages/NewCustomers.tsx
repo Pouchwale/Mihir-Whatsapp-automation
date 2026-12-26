@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Download, Trash2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type NewNumberRow, type NewNumberStatus } from "../api";
-import { Stat, ago, Empty, ErrorBox, fmt, usePoll } from "../ui";
+import { Stat, ago, Empty, ErrorBox, fmt, usePoll, Ago } from "../ui";
 import { downloadCsv } from "../workflow/files";
 
 const STATUS: Record<NewNumberStatus, { label: string; badge: string; color: string }> = {
@@ -223,8 +223,8 @@ export default function NewCustomers() {
                       <div key={k}><Link className="text-brand-700 hover:underline" to={`/workflows/${k}`}>{titles[k] ?? k}</Link></div>
                     ))}
                   </td>
-                  <td className="td text-xs text-slate-500 whitespace-nowrap" title={fmt(r.first_at)}>{ago(r.first_at)}</td>
-                  <td className="td text-xs text-slate-500 whitespace-nowrap" title={fmt(r.last_at)}>{ago(r.last_at)}</td>
+                  <td className="td text-xs text-slate-500 whitespace-nowrap" title={fmt(r.first_at)}><Ago at={r.first_at} /></td>
+                  <td className="td text-xs text-slate-500 whitespace-nowrap" title={fmt(r.last_at)}><Ago at={r.last_at} /></td>
                   <td className="td text-right">
                     {r.status !== "wrote_only" && (
                       <button className="btn-ghost !h-8 !w-8 !px-0 text-rose-600" aria-label={`Clear details of ${r.phone}`}

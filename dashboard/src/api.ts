@@ -212,6 +212,7 @@ export const api = {
     req<{ ok: boolean }>("/workflows/reorder", { method: "POST", body: JSON.stringify({ keys }) }),
   workflowRouting: () => req<RoutingOverview>("/workflows/routing"),
   workflowRuns: () => req<WorkflowRunInfo[]>("/workflows/runs"),
+  workflowStats: (days: number) => req<WorkflowStats>(`/workflows/stats?days=${days}`),
   workflowEndRun: (phone: string) => req<{ ok: boolean }>(`/workflows/runs/${phone}`, { method: "DELETE" }),
   // --- a person has the chat: the bot is quiet ---
   handovers: () => req<HandoverInfo[]>("/handovers"),
@@ -698,3 +699,9 @@ export const watiCredits = {
   save: (s: CreditSettings) => req<CreditSettings>("/wati-credits/settings", { method: "PUT", body: JSON.stringify(s) }),
   csv: (p: { days?: number; from?: string; to?: string }) => download(`/wati-credits/export.csv?${creditQuery(p)}`, `wati-paid-messages.csv`),
 };
+
+/** Runs that ended in the range, per workflow: how many, average and longest time, how they ended. */
+export interface WorkflowStats {
+  days: number; since_log_began: string | null;
+  workflows: Record<string, { runs: number; avg_seconds: number | null; max_seconds: number | null; outcomes: Record<string, number> }>;
+}

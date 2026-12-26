@@ -5,7 +5,7 @@ import {
   Search, Sparkles, TriangleAlert, Undo2, Upload, X, Zap,
 } from "lucide-react";
 import { api, Lang } from "../api";
-import { ago, ErrorBox, useUnsavedGuard } from "../ui";
+import { ago, ErrorBox, useUnsavedGuard, Ago } from "../ui";
 import Canvas, { DRAG_TYPE, type CanvasApi } from "../workflow/Canvas";
 import Inspector from "../workflow/Inspector";
 import Simulator from "../workflow/Simulator";
@@ -494,7 +494,7 @@ export default function WorkflowEditor() {
             </button>
           )}
           <span className="text-xs text-slate-400 w-20 text-right">
-            {dirty ? "Saving…" : savedAt ? `Saved ${ago(savedAt)}` : ""}
+            {dirty ? "Saving…" : savedAt ? <>Saved <Ago at={savedAt} /></> : ""}
           </span>
           {wf.published_doc && (
             <button className={viewLive ? "btn-primary !h-8" : "btn-ghost !h-8"}

@@ -47,8 +47,9 @@ async def start(db, phone: str, assignee: str = "", source: str = "", assignee_i
     # Whatever workflow the customer was in stops here; after the hand-back they start fresh.
     run = await db.get(WorkflowRun, phone)
     if run is not None and run.status != "done":
-        run.status, run.due_at = "done", None
-        run.last_key, run.last_finished_at = run.workflow_key, now
+        from .workflow import history  # lazy: handover is imported by the workflow runtime
+
+        history.close(run, "handed to a person", now)
     log.info("handed_to_person", phone=phone, assignee=assignee, source=source)
     return row
 
