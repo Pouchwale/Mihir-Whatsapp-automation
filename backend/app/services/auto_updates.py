@@ -35,7 +35,7 @@ from sqlalchemy import func, select, update
 
 from ..db import session_scope
 from ..models import AppSetting, Customer, OrderCache, OrderUpdate, TemplateBroadcast, utcnow
-from . import activity, alerts, bot_mode, status_names, wa_send
+from . import activity, alerts, bot_mode, order_digest, status_names, wa_send
 
 log = structlog.get_logger(__name__)
 
@@ -49,7 +49,12 @@ DEFAULTS: dict = {"enabled": False, "watch": ["real_status"], "new_lines": False
                   "customers": [], "blocked": [],
                   # sending hours, India time: nothing goes out before `hours_from` or from `hours_to` on;
                   # what comes up then is scheduled and goes out when the hours next start
-                  "hours_on": True, "hours_from": "09:00", "hours_to": "19:00"}
+                  "hours_on": True, "hours_from": "09:00", "hours_to": "19:00",
+                  # the night digest (services/order_digest.py): what changes outside the sending hours goes
+                  # to these customers in one template at `digest_time`, instead of one message per line
+                  "digest_on": False, "digest_customers": [], "digest_template": "", "digest_language": "",
+                  "digest_params": {"1": "{customer_name}", "2": "{count}", "3": "{lines}"},
+                  "digest_line": "SO {so_no} · {fg_item_code} – {real_status}", "digest_time": "09:00"}
 NOT_WATCHABLE = {"so_no", "po_no", "fg_item_code"}  # these say WHICH line it is; a new value is a new line
 _cfg: dict = dict(DEFAULTS)
 
@@ -105,6 +110,7 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
         return good
 
     picked = new["customers"] = numbers("customers")
+    order_digest.validate(new, errors, numbers)
     new["blocked"] = numbers("blocked")
     if "customers" not in errors and new.get("audience") == "selected" and not picked:
         errors["customers"] = "Tick at least one customer."
@@ -149,6 +155,7 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
             gaps = wa_send.missing(tpl, new["params"])
             if gaps:
                 errors["params"] = "Give every value a field or text: " + ", ".join("{{" + g + "}}" for g in gaps)
+    await order_digest.check(new, errors)
     if errors:
         return config(), errors
     async with session_scope() as db:
@@ -174,11 +181,14 @@ async def save(values: dict, by: str) -> tuple[dict, dict[str, str]]:
 
         scheduler.reschedule_daily_updates()
         scheduler.reschedule_sending_hours()
+        scheduler.reschedule_digest()
     except Exception as e:  # noqa: BLE001 - the settings are saved; a scheduler hiccup is only logged
         log.warning("auto_updates_reschedule_failed", error=str(e))
     await activity.record("settings", "auto_updates_saved", target=new["template"] or "-",
                           detail={**{k: new[k] for k in ("enabled", "watch", "new_lines", "audience", "max_batch",
-                                                         "mode", "daily_time", "hours_on", "hours_from", "hours_to")}, "customers": len(new["customers"]),
+                                                         "mode", "daily_time", "hours_on", "hours_from", "hours_to",
+                                                         "digest_on", "digest_template", "digest_time")},
+                                  "customers": len(new["customers"]), "digest_customers": len(new["digest_customers"]),
                                   "never_send": len(new["blocked"])})
     return config(), {}
 
@@ -297,7 +307,7 @@ async def handle(changes: list[Change], source: str) -> list[int]:
         return []
     mode = _cfg["mode"]
     async with session_scope() as db:
-        rows = [OrderUpdate(source=source, so_no=c.so_no, po_no=c.po_no or None, fg_item_code=c.fg_item_code or None,
+        rows = [OrderUpdate(created_at=utcnow(), source=source, so_no=c.so_no, po_no=c.po_no or None, fg_item_code=c.fg_item_code or None,
                             customer_name=c.customer_name, is_new=c.is_new, signature=c.signature(),
                             changes=json.dumps(c.changes, ensure_ascii=False), status="held", detail=None)
                 for c in changes]
@@ -394,6 +404,11 @@ def in_hours(now: datetime | None = None) -> bool:
     return _mins(_cfg["hours_from"]) <= t.hour * 60 + t.minute < _mins(_cfg["hours_to"])
 
 
+def in_hours_at(at: datetime | None) -> bool:
+    """Was this moment (UTC) inside the sending hours? A change found then is a daytime change."""
+    return in_hours(at) if at is not None else True
+
+
 def opens_text(now: datetime | None = None) -> str:
     """When the sending hours next start: "9:00 AM" today, or "9:00 AM tomorrow" after they ended."""
     t = (now or utcnow()) + IST
@@ -430,7 +445,10 @@ async def release_queued(by: str = "sending hours started") -> int | None:
     if not ids:
         return None
     # kept for the sending hours (not the once-a-day mode): every line that changed gets its latest status
-    return await send_daily(by=by, only=ids, send_back=_cfg["mode"] != "daily")
+    bid = await send_daily(by=by, only=ids, send_back=_cfg["mode"] != "daily", night=True)
+    if order_digest.on() and order_digest.due_today() and by != "night digest":
+        await order_digest.send(by=by)  # today's digest already went (or goes now): these must not wait a day
+    return bid
 
 
 async def run_hours_job() -> None:
@@ -483,16 +501,18 @@ def last_daily_time(now: datetime | None = None) -> datetime:
 _lock = asyncio.Lock()
 
 
-async def send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False) -> int | None:
+async def send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False,
+                     night: bool = False) -> int | None:
     if not in_hours():
         if only:
             await _schedule(only, by)
         return None  # a daily send due outside the hours (a restart): release_queued sends it later
     async with _lock:
-        return await _send_daily(by, only, send_back)
+        return await _send_daily(by, only, send_back, night)
 
 
-async def _send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False) -> int | None:
+async def _send_daily(by: str = "daily send", only: list[int] | None = None, send_back: bool = False,
+                      night: bool = False) -> int | None:
     """Send everything waiting for the daily send: one message per order line, with its latest details.
     Older changes of the same line are marked replaced, and a line that changed back to how it was
     gets nothing. Returns the broadcast id, if any. The scheduled send does nothing while auto-updates
@@ -538,7 +558,7 @@ async def _send_daily(by: str = "daily send", only: list[int] | None = None, sen
                 last.signature = _signature(key, is_new, merged)
             ids.append(last.id)
     log.info("order_updates_daily", lines=len(ids), queued=len(rows))
-    return await _send(ids, by=by) if ids else None
+    return await _send(ids, by=by, night=night) if ids else None
 
 
 async def catch_up_daily() -> None:
@@ -555,6 +575,7 @@ async def catch_up_daily() -> None:
             await send_daily(by="daily send (caught up after a restart)")
         await recheck_held()
         await release_queued(by="sending hours (caught up after a restart)")
+        await order_digest.catch_up()
     except Exception:  # noqa: BLE001
         log.exception("order_updates_daily_catch_up_failed")
 
@@ -601,7 +622,10 @@ async def send(ids: list[int], by: str) -> int | None:
         return await _send(ids, by)
 
 
-async def _send(ids: list[int], by: str) -> int | None:
+async def _send(ids: list[int], by: str, night: bool = False) -> int | None:
+    """`night`: these were kept from outside the sending hours and released automatically, so a
+    customer on the night-digest list gets them in the digest instead of one message each."""
+    digest = night and order_digest.on()
     if _cfg["template"]:
         cat = await wa_send.catalogue()
         if not cat["ok"]:
@@ -641,8 +665,16 @@ async def _send(ids: list[int], by: str) -> int | None:
             if not allowed:
                 u.status, u.detail = "no_number", _nobody(owners)
                 continue
+            later = [c for c in allowed if c.phone_e164 in _cfg["digest_customers"]] \
+                if digest and not in_hours_at(u.created_at) else []
+            for c in later:
+                order_digest.add(db, c.phone_e164, u)
+            now = [c for c in allowed if c not in later]
+            if not now:
+                u.status, u.detail = "digest", order_digest.due_text()
+                continue
             u.status, u.detail = "sent", None
-            pairs += [(c.phone_e164, line.id) for c in allowed if (c.phone_e164, line.id) not in pairs]
+            pairs += [(c.phone_e164, line.id) for c in now if (c.phone_e164, line.id) not in pairs]
         await db.flush()
     if tpl is None:
         await alerts.notify("Order auto-updates are not being sent",

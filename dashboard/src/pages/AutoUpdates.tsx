@@ -5,11 +5,13 @@ import { api, autoUpdates, type AutoUpdateConfig, type AutoUpdateItem, type Upda
 import { Label } from "../auth";
 import { Badge, Empty, ErrorBox, fmt, usePoll, useUnsavedGuard } from "../ui";
 import { TemplateBubble, TemplateSelect, TemplateValues, guessParams, sampleValues } from "../waTemplateParts";
+import { DigestActivity, DigestSettings } from "./NightDigest";
 
 const STATUS: Record<AutoUpdateItem["status"], { label: string; tone: string }> = {
   sent: { label: "sent", tone: "green" },
   held: { label: "waiting for you", tone: "amber" },
   queued: { label: "scheduled", tone: "blue" },
+  digest: { label: "in the night digest", tone: "blue" },
   replaced: { label: "replaced by a newer change", tone: "slate" },
   discarded: { label: "discarded", tone: "slate" },
   no_number: { label: "not sent", tone: "slate" },
@@ -287,12 +289,18 @@ export default function AutoUpdates() {
           </div>
         </div>
 
+        <DigestSettings cfg={cfg} set={set} errors={errors} templates={templates} clock={clock}
+          picker={<CustomerPicker title="Digest customers" value={cfg.digest_customers ?? []}
+            onChange={(digest_customers) => set({ digest_customers })} error={errors.digest_customers} />} />
+
         <div className="flex items-center gap-2">
           <button className="btn-primary" disabled={busy || !dirty} onClick={save}><Save className="w-4 h-4" /> Save</button>
           {dirty && <button className="btn-ghost" disabled={busy} onClick={() => { setCfg(saved); setErrors({}); }}>Undo changes</button>}
           {!dirty && <span className="text-xs text-slate-500 flex items-center gap-1"><Check className="w-3.5 h-3.5" /> Saved</span>}
         </div>
       </div>
+
+      <DigestActivity clock={clock} time={saved?.digest_time ?? "09:00"} />
 
       {/* ---------------- the log ---------------- */}
       <UpdateLog fields={watchable} anything={items.length > 0} />

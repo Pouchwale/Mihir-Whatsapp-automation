@@ -503,6 +503,28 @@ class OrderUpdate(Base):
     handled_by: Mapped[str | None] = mapped_column(String(120))
 
 
+class OrderDigestItem(Base):
+    """One order line waiting for, or carried by, a customer's night digest (services/order_digest.py).
+
+    A line that changed outside the sending hours is not sent on its own to a customer on the digest
+    list; it waits here, and at the digest time every waiting line of that number goes out together in
+    one template. status: pending | sent | failed | dropped (the line left the order table)."""
+
+    __tablename__ = "order_digest_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    phone_e164: Mapped[str] = mapped_column(String(15), index=True)
+    update_id: Mapped[int] = mapped_column(Integer, index=True)
+    so_no: Mapped[str] = mapped_column(String(50))
+    po_no: Mapped[str | None] = mapped_column(String(50))
+    fg_item_code: Mapped[str | None] = mapped_column(String(50))
+    status_text: Mapped[str | None] = mapped_column(String(255))  # the new status when it changed, if the line is gone by then
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    detail: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    broadcast_id: Mapped[int | None] = mapped_column(Integer, index=True)
+
+
 class WatiCredit(Base):
     """The WATI account's credit balance each time it was read (services/wati_credits.py): the
     balance history, and from it how much was spent and topped up each day."""

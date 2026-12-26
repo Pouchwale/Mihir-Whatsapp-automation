@@ -6,7 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from ..config import get_settings
-from ..services import auto_updates, db_backup, recovery, templates, wati_credits, wati_status
+from ..services import auto_updates, db_backup, order_digest, recovery, templates, wati_credits, wati_status
 
 
 IST_TZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=5, minutes=30), "IST")
@@ -56,6 +56,9 @@ def start() -> None:
     # Order auto-updates kept outside the sending hours go out when the hours start (India time).
     scheduler.add_job(auto_updates.run_hours_job, _backup_trigger(auto_updates.config()["hours_from"]),
                       id="auto_updates_hours", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
+    # The night digest: what changed outside the sending hours, one message per customer (India time).
+    scheduler.add_job(order_digest.run_job, _backup_trigger(auto_updates.config()["digest_time"]),
+                      id="order_digest", replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
     # Old chat logs, finished queue items and expired sign-ins: 03:00 India time, after the backup.
     scheduler.add_job(retention.run, _backup_trigger("03:00"), id="retention", replace_existing=True,
                       misfire_grace_time=6 * 3600, coalesce=True)
@@ -91,6 +94,12 @@ def reschedule_sending_hours() -> None:
     """The start of the order-update sending hours changed on the dashboard."""
     if scheduler.running:
         scheduler.reschedule_job("auto_updates_hours", trigger=_backup_trigger(auto_updates.config()["hours_from"]))
+
+
+def reschedule_digest() -> None:
+    """The night digest's time changed on the dashboard."""
+    if scheduler.running:
+        scheduler.reschedule_job("order_digest", trigger=_backup_trigger(auto_updates.config()["digest_time"]))
 
 
 def shutdown() -> None:

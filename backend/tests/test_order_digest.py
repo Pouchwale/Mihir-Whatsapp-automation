@@ -1,0 +1,199 @@
+"""The night digest: during the sending hours each changed line goes out on its own; what changes
+outside them reaches a digest customer as ONE order_status_digest at the digest time."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import delete, select
+
+from app.db import session_scope
+from app.models import OrderDigestItem
+from app.services import auto_updates, order_digest
+from app.services.wati import wati
+from tests.flow import SHREE
+from tests.test_auto_updates import H, auto, client, finish, refresh_with, templates_to, updates  # noqa: F401
+
+NIGHT = datetime(2026, 12, 14, 14, 47)      # 8:17 PM India time
+LATER = datetime(2026, 12, 14, 20, 0)       # 1:30 AM India time
+OPENS = datetime(2026, 12, 15, 3, 31)       # 9:01 AM India time: the sending hours start
+DIGEST = datetime(2026, 12, 15, 4, 30)      # 10:00 AM India time: the digest time
+DAY = datetime(2026, 12, 15, 6, 0)          # 11:30 AM India time
+
+DIGEST_ON = {"hours_on": True, "hours_from": "09:00", "hours_to": "19:00", "audience": "selected",
+             "customers": [SHREE], "digest_on": True, "digest_customers": [SHREE],
+             "digest_template": "order_status_digest", "digest_time": "10:00"}
+
+
+def at(monkeypatch, when: datetime) -> None:
+    monkeypatch.setattr(auto_updates, "utcnow", lambda: when)
+    monkeypatch.setattr(order_digest, "utcnow", lambda: when)
+
+
+async def digest_on():
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    cfg, errors = await auto_updates.save(DIGEST_ON, "test")
+    assert not errors, errors
+
+
+def digests() -> list[dict]:
+    return [m for m in templates_to(SHREE) if m["template"] == "order_status_digest"]
+
+
+def singles() -> list[dict]:
+    return [m for m in templates_to(SHREE) if m["template"] == "order_status_update"]
+
+
+async def test_night_changes_go_out_together_in_one_digest(auto, monkeypatch):
+    await digest_on()
+    wati.outbox.clear()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Packed"}}, monkeypatch)
+    at(monkeypatch, LATER)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "QC Done"}}, monkeypatch)
+    assert templates_to(SHREE) == []                         # nothing at night
+
+    at(monkeypatch, OPENS)                                   # hours start: kept for the digest, not sent singly
+    await auto_updates.run_hours_job()
+    await finish()
+    assert singles() == [] and digests() == []
+    assert {u.status for u in await updates() if u.status not in ("replaced", "discarded")} == {"digest"}
+
+    at(monkeypatch, DIGEST)
+    await order_digest.run_job()
+    [d] = digests()
+    p = d["params"]
+    assert p["1"] == "Shree Packaging Pvt Ltd" and p["2"] == "2"
+    assert "\n" not in p["3"] and "1) SO 45231 · FG-1001" in p["3"] and "2) SO 45232 · FG-1002" in p["3"]
+    assert "Ready for Dispatch" in p["3"] and "Packed" not in p["3"]   # the latest status, once
+    live = [u for u in await updates() if u.status not in ("replaced", "discarded")]
+    assert {u.status for u in live} == {"sent"} and all(u.broadcast_id for u in live)
+
+    await order_digest.run_job()                              # never twice
+    assert len(digests()) == 1
+
+
+async def test_daytime_changes_still_go_out_one_by_one(auto, monkeypatch):
+    await digest_on()
+    wati.outbox.clear()
+    at(monkeypatch, DAY)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    assert len(singles()) == 1 and digests() == []
+
+
+async def test_a_customer_not_on_the_digest_list_gets_single_messages_in_the_morning(auto, monkeypatch):
+    await digest_on()
+    auto_updates._cfg["digest_customers"] = ["919000000001"]
+    wati.outbox.clear()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    at(monkeypatch, OPENS)
+    await auto_updates.run_hours_job()
+    await finish()
+    assert len(singles()) == 1 and digests() == []
+
+
+async def test_night_lines_released_after_the_digest_time_do_not_wait_a_day(auto, monkeypatch):
+    await digest_on()
+    wati.outbox.clear()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    at(monkeypatch, DAY)                                      # the server slept through 9 and 10 AM
+    await auto_updates.catch_up_daily()
+    await finish()
+    assert len(digests()) == 1 and singles() == []
+
+
+async def test_a_long_list_fits_in_one_whatsapp_message():
+    lines = [f"SO {40000 + i} · FGLA{17000 + i} – Ready for dispatch" for i in range(60)]
+    text = order_digest.join_lines(lines, 600)
+    assert len(text) <= 600 and text.startswith("1) SO 40000") and "more - reply My orders" in text
+    assert order_digest.join_lines(["SO 1 · A – QC done"], 600) == "SO 1 · A – QC done"
+
+
+async def test_digest_settings_are_checked(auto):
+    _, errors = await auto_updates.save({**DIGEST_ON, "digest_time": "20:00"}, "test")
+    assert "digest_time" in errors
+    _, errors = await auto_updates.save({**DIGEST_ON, "digest_template": "no_such_template"}, "test")
+    assert "digest_template" in errors
+    _, errors = await auto_updates.save({**DIGEST_ON, "digest_params": {"1": "{customer_name}", "2": "{count}", "3": "x"}}, "test")
+    assert "{lines}" in errors["digest_params"]
+    _, errors = await auto_updates.save({**DIGEST_ON, "mode": "manual"}, "test")
+    assert "digest_on" in errors
+
+
+async def test_the_page_shows_what_each_customer_would_get(auto, monkeypatch):
+    await digest_on()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    at(monkeypatch, OPENS)
+    await auto_updates.run_hours_job()
+    async with client() as c:
+        r = await c.get("/admin/api/auto-updates/digest", headers=H)
+    [w] = r.json()["waiting"]
+    assert w["phone"] == SHREE and w["lines"] == 1 and "YOUR ORDER UPDATES:\nSO 45231 · FG-1001" in w["text"]
+
+
+# ---------------- nothing changes for anyone until the digest is switched on ----------------
+async def test_settings_saved_before_the_digest_existed_load_with_it_off(auto):
+    from app.models import AppSetting
+
+    old = {k: v for k, v in auto_updates.config().items() if not k.startswith("digest_")}  # as live has it today
+    async with session_scope() as db:
+        row = await db.get(AppSetting, auto_updates.KEY)
+        row.value = __import__("json").dumps(old)
+    for k in list(auto_updates._cfg):
+        if k.startswith("digest_"):
+            auto_updates._cfg.pop(k)
+    auto_updates._cfg.update({k: v for k, v in auto_updates.DEFAULTS.items() if k.startswith("digest_")})
+    await auto_updates.load()
+    assert auto_updates.config()["digest_on"] is False and not order_digest.on()
+    assert auto_updates.config()["template"] == "order_status_update"      # the current template is kept
+
+
+async def test_an_old_page_saving_without_digest_fields_keeps_the_digest_as_it_was(auto):
+    await digest_on()
+    async with client() as c:   # the page as it was before: no digest_* fields at all
+        r = await c.put("/admin/api/auto-updates", headers=H, json={
+            "enabled": True, "watch": ["real_status"], "template": "order_status_update",
+            "params": {"1": "{customer_name}", "2": "{fg_item_code}", "3": "{fg_description}", "4": "{real_status}"},
+            "audience": "selected", "customers": [SHREE], "max_batch": 50, "mode": "auto",
+            "hours_on": True, "hours_from": "09:00", "hours_to": "19:00"})
+    assert r.json()["ok"], r.json()
+    cfg = auto_updates.config()
+    assert cfg["digest_on"] is True and cfg["digest_customers"] == [SHREE] and cfg["digest_template"] == "order_status_digest"
+
+
+async def test_with_the_digest_off_night_changes_go_out_one_by_one_exactly_as_before(auto, monkeypatch):
+    async with session_scope() as db:
+        await db.execute(delete(OrderDigestItem))
+    _, errors = await auto_updates.save({**DIGEST_ON, "digest_on": False}, "test")   # set up, but off
+    assert not errors, errors
+    wati.outbox.clear()
+    at(monkeypatch, NIGHT)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"},
+                        ("45232", "FG-1002"): {"Real Status (PPC)": "QC Done"}}, monkeypatch)
+    assert templates_to(SHREE) == []
+    assert {u.status for u in await updates()} == {"queued"}
+    at(monkeypatch, OPENS)
+    await auto_updates.run_hours_job()
+    await finish()
+    at(monkeypatch, DIGEST)
+    await order_digest.run_job()                               # the digest job does nothing while off
+    await finish()
+    assert len(singles()) == 2 and digests() == []
+    p = singles()[0]["params"]
+    assert set(p) >= {"1", "2", "3", "4"} and p["1"] == "Shree Packaging Pvt Ltd"   # the same 4 values as before
+    assert {u.status for u in await updates()} == {"sent"}
+    async with session_scope() as db:
+        assert (await db.execute(select(OrderDigestItem))).first() is None
+
+
+async def test_with_the_digest_on_daytime_and_unticked_customers_keep_the_current_template(auto, monkeypatch):
+    await digest_on()
+    wati.outbox.clear()
+    at(monkeypatch, DAY)
+    await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)
+    [m] = templates_to(SHREE)
+    assert m["template"] == "order_status_update" and m["params"]["4"] == "Ready for Dispatch"

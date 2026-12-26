@@ -482,11 +482,19 @@ export interface AutoUpdateConfig {
   mode: "auto" | "manual" | "daily"; daily_time: string; customers: string[];
   blocked: string[];
   hours_on: boolean; hours_from: string; hours_to: string;  // sending hours, India time
+  // the night digest: what changes outside the sending hours, one message per customer at digest_time
+  digest_on: boolean; digest_customers: string[]; digest_template: string; digest_language: string;
+  digest_params: Record<string, string>; digest_line: string; digest_time: string;
+}
+export interface DigestWaiting { phone: string; name: string; lines: number; text: string; error: string }
+export interface DigestSent {
+  id: number; at: string | null; template: string; by: string; sent: number; failed: number;
+  numbers: { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string; lines: number }[];
 }
 export interface AutoUpdateItem {
   id: number; at: string | null; source: string; so_no: string; po_no: string; fg_item_code: string; customer_name: string;
   is_new: boolean; changes: { field: string; label: string; old: string; new: string }[];
-  status: "sent" | "held" | "queued" | "replaced" | "discarded" | "no_number" | "repeat" | "failed"; detail: string;
+  status: "sent" | "held" | "queued" | "digest" | "replaced" | "discarded" | "no_number" | "repeat" | "failed"; detail: string;
   broadcast_id: number | null; handled_by: string;
   sends: { phone: string; name: string; state: "sent" | "failed" | "skipped"; error: string }[];
 }
@@ -505,6 +513,11 @@ export const autoUpdates = {
       offset: String(offset), limit: String(limit) });
     return req<{ items: AutoUpdateItem[]; total: number; counts: Record<string, number>; capped: boolean }>(`/auto-updates/log?${p}`);
   },
+};
+export const nightDigest = {
+  get: () => req<{ on: boolean; waiting: DigestWaiting[]; recent: DigestSent[] }>("/auto-updates/digest"),
+  send: (phone = "", retry = false) => req<{ ok: boolean; broadcast_id: number | null }>("/auto-updates/digest/send",
+    { method: "POST", body: JSON.stringify({ phone, retry }) }),
 };
 export type UpdateLogFilter = { q: string; status: string[]; change: string; from: string; to: string };
 export type StatusWording = Partial<Record<"en" | "hi" | "gu", string>>;

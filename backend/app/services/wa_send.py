@@ -55,6 +55,12 @@ EXAMPLES = [
      "customParams": [{"paramName": "name"}, {"paramName": "ItemCode"}, {"paramName": "ItemDescription"},
                       {"paramName": "OrderStatus"}],
      "footer": "PouchWale", "header": None, "buttons": []},
+    {"id": "example-4", "name": "order_status_digest", "status": "APPROVED", "category": "UTILITY", "language": "en",
+     "body": "Hello {{1}},\n\nGreetings from PouchWale!\n\nPlease find below the latest status of your orders.\n"
+             "We currently have {{2}} order updates for you.\n\nYOUR ORDER UPDATES:\n{{3}}\n\n"
+             "We appreciate your continued trust in PouchWale.",
+     "footer": "Powered by PouchwaleTeam", "header": {"type": "TEXT", "text": "POUCHWALE | YOUR ORDER STATUS UPDATE", "link": ""},
+     "buttons": []},
 ]
 
 _VAR = re.compile(r"\{\{([A-Za-z0-9_]{1,40})\}\}")

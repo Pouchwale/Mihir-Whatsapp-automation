@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..models import OrderUpdate, User
-from ..services import activity, auto_updates
+from ..services import activity, auto_updates, order_digest
 from .admin import require_admin
 
 router = APIRouter(prefix="/admin/api/auto-updates", dependencies=[Depends(require_admin)])
@@ -37,6 +37,14 @@ class SettingsIn(BaseModel):
     hours_on: bool = True
     hours_from: str = "09:00"
     hours_to: str = "19:00"
+    # the night digest; left out (None) keeps what is saved
+    digest_on: bool | None = None
+    digest_customers: list[str] | None = None
+    digest_template: str | None = None
+    digest_language: str | None = None
+    digest_params: dict[str, str] | None = None
+    digest_line: str | None = None
+    digest_time: str | None = None
 
 
 class IdsIn(BaseModel):
@@ -67,7 +75,7 @@ async def log(q: str = "", status: str = "", change: str = "", date_from: str = 
 
 @router.put("")
 async def save(body: SettingsIn, user: User | None = Depends(require_admin)):
-    cfg, errors = await auto_updates.save(body.model_dump(), _who(user))
+    cfg, errors = await auto_updates.save(body.model_dump(exclude_none=True), _who(user))
     return {"ok": not errors, "errors": errors, "config": cfg}
 
 
@@ -112,3 +120,24 @@ async def discard(body: IdsIn, user: User | None = Depends(require_admin)):
     n = await auto_updates.discard(body.ids, by=_who(user))
     await activity.record("bot", "order_updates_discarded", target=str(n), detail={"ids": body.ids[:200]})
     return {"ok": True, "count": n}
+
+
+# ---------------- the night digest ----------------
+@router.get("/digest")
+async def digest():
+    """What each digest customer would get now, and the last digests sent."""
+    return {"on": order_digest.on(), "waiting": await order_digest.preview(), "recent": await order_digest.recent()}
+
+
+class DigestSendIn(BaseModel):
+    phone: str = ""
+    retry: bool = False  # also lines whose digest WhatsApp refused in the last 2 days
+
+
+@router.post("/digest/send")
+async def digest_send(body: DigestSendIn, user: User | None = Depends(require_admin)):
+    if not auto_updates.in_hours():
+        raise HTTPException(400, f"It is outside the sending hours. Send it after {auto_updates.opens_text()} (India time).")
+    bid = await order_digest.send(by=_who(user), phone=body.phone.strip() or None, retry=body.retry)
+    await activity.record("settings", "order_digest_sent_now", target=body.phone or "all", detail={"broadcast": bid})
+    return {"ok": True, "broadcast_id": bid}
