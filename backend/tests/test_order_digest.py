@@ -84,7 +84,7 @@ async def test_daytime_changes_still_go_out_one_by_one(auto, monkeypatch):
 
 async def test_a_customer_not_on_the_digest_list_gets_single_messages_in_the_morning(auto, monkeypatch):
     await digest_on()
-    auto_updates._cfg["digest_customers"] = ["919000000001"]
+    auto_updates._cfg["digest_customers"] = ["919999999999"]
     wati.outbox.clear()
     at(monkeypatch, NIGHT)
     await refresh_with({("45231", "FG-1001"): {"Real Status (PPC)": "Ready for Dispatch"}}, monkeypatch)

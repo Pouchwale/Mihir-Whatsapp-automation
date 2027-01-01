@@ -72,9 +72,9 @@ async def test_sign_in_codes_are_hidden_from_the_outbox_and_the_sent_email_list(
     from app.services import mailer
 
     wati.outbox.clear()
-    await wati.send_template_message("919876500001", "login_code", {"1": "482913"}, "admin-otp")
+    await wati.send_template_message("919999999999", "login_code", {"1": "482913"}, "admin-otp")
     assert "482913" not in str(list(wati.outbox))
-    await wati.send_template_message("919876500001", "order_ready", {"1": "SO 45231"}, "auto")
+    await wati.send_template_message("919999999999", "order_ready", {"1": "SO 45231"}, "auto")
     assert "SO 45231" in str(list(wati.outbox))  # ordinary templates still show their values
 
     logged = []

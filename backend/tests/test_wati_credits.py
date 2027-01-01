@@ -112,10 +112,10 @@ async def test_every_template_sent_is_written_down(real_wati, monkeypatch, clean
         return {"result": True}
 
     monkeypatch.setattr(wati_mod.WatiClient, "_call", fake_call)
-    await wati_mod.wati.send_template_message("919800000001", "order_update", {"1": "x"}, "dashboard-7")
+    await wati_mod.wati.send_template_message("919999999999", "order_update", {"1": "x"}, "dashboard-7")
     async with session_scope() as db:
         rows = (await db.execute(select(PaidSend))).scalars().all()
-    assert [(r.phone, r.template, r.source) for r in rows] == [("919800000001", "order_update", "dashboard-7")]
+    assert [(r.phone, r.template, r.source) for r in rows] == [("919999999999", "order_update", "dashboard-7")]
 
 
 async def test_the_report_puts_the_sites_spending_next_to_the_balance(clean):
@@ -123,11 +123,11 @@ async def test_the_report_puts_the_sites_spending_next_to_the_balance(clean):
     async with session_scope() as db:
         for mins, credit in ((180, 100.0), (120, 99.0), (60, 98.4), (30, 598.4)):  # spent 1.6, topped up 500
             db.add(WatiCredit(at=now - timedelta(minutes=mins), credit=credit, currency="INR"))
-        db.add(PaidSend(at=now - timedelta(minutes=100), phone="919800000001", template="order_update",
+        db.add(PaidSend(at=now - timedelta(minutes=100), phone="919999999999", template="order_update",
                         category="UTILITY", source="dashboard-424242"))
-        db.add(PaidSend(at=now - timedelta(minutes=90), phone="919800000001", template="offer", category="MARKETING",
+        db.add(PaidSend(at=now - timedelta(minutes=90), phone="919999999999", template="offer", category="MARKETING",
                         source="dashboard-offer"))
-        db.add(PaidSend(at=now - timedelta(minutes=80), phone="919800000002", template="code", category="",
+        db.add(PaidSend(at=now - timedelta(minutes=80), phone="918888888888", template="code", category="",
                         source="admin-otp"))
         db.add(OrderUpdate(so_no="1", signature="credits-test", status="sent", broadcast_id=424242))
     await wc.save({"rates": {"UTILITY": 0.2, "MARKETING": 0.8}})
@@ -136,7 +136,7 @@ async def test_the_report_puts_the_sites_spending_next_to_the_balance(clean):
         await db.execute(delete(OrderUpdate).where(OrderUpdate.signature == "credits-test"))
     assert rep["now"]["credit"] == 598.4
     assert rep["check"] == {"spent": 1.6, "topped_up": 500.0, "estimated": 1.2, "outside": 0.4}
-    assert [(r["phone"], r["paid"], r["cost"]) for r in rep["per_number"]] == [("919800000001", 2, 1.0), ("919800000002", 1, 0.2)]
+    assert [(r["phone"], r["paid"], r["cost"]) for r in rep["per_number"]] == [("919999999999", 2, 1.0), ("918888888888", 1, 0.2)]
     assert {i["template"]: i["source"] for i in rep["items"]} == {"order_update": "Order auto-update", "offer": "Sent by hand",
                                                                   "code": "Sign-in code"}
 
@@ -144,7 +144,7 @@ async def test_the_report_puts_the_sites_spending_next_to_the_balance(clean):
 async def test_without_rates_nothing_is_priced(clean):
     await wc.save({"rates": {}})
     async with session_scope() as db:
-        db.add(PaidSend(phone="919800000003", template="t", category="UTILITY", source="dashboard-1"))
+        db.add(PaidSend(phone="917777777777", template="t", category="UTILITY", source="dashboard-1"))
     async with session_scope() as db:
         rep = await wc.report(db, utcnow() - timedelta(hours=1), utcnow() + timedelta(minutes=1))
     assert rep["check"]["estimated"] is None and rep["per_number"][0]["cost"] is None and rep["items"][0]["cost"] is None
@@ -152,7 +152,7 @@ async def test_without_rates_nothing_is_priced(clean):
 
 async def test_the_page_settings_and_csv(clean):
     async with session_scope() as db:
-        db.add(PaidSend(phone="919800000004", template="=HYPERLINK(1)", category="UTILITY", source="workflow-x"))
+        db.add(PaidSend(phone="916666666666", template="=HYPERLINK(1)", category="UTILITY", source="workflow-x"))
     async with _client() as c:
         r = await c.put("/admin/api/wati-credits/settings", headers=H,
                         json={"rates": {"UTILITY": 0.15, "BOGUS": 9, "MARKETING": -1}, "low_alert": 250})
