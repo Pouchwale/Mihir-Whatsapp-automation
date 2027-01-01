@@ -7,9 +7,10 @@ Both Offline is the old master switch's Offline. "mode" is Live while either is 
 
 Offline is enforced in one place - the WATI client refuses to send to any number that is not a test
 number - so no path (the order-status bot, a workflow, a Wait timer, a retry) can reach a customer by
-accident. Two kinds of message are exempt, because a person or the system chose them deliberately:
+accident. Some messages are exempt, because a person or the system chose them deliberately:
   * system messages: an admin's sign-in code
   * a reply your employee types in the inbox
+  * an order update of the Pouchwale Mini shop, which has its own switch
   * the one "our team will reply" note a customer gets while the bot is Offline (Settings)
 
 Changing the switch needs the password and a one-time code (auth.STEPUP_ACTIONS), is written to the
@@ -111,6 +112,16 @@ def human_message():
 def offline_notice():
     """The short note that tells a customer the bot is away (processor.py sends it once a window)."""
     tok = _exempt.set("notice")
+    try:
+        yield
+    finally:
+        _exempt.reset(tok)
+
+
+@contextmanager
+def shop_message():
+    """An order update of the Pouchwale Mini shop, which has its own on/off switch (shop_messages.py)."""
+    tok = _exempt.set("shop")
     try:
         yield
     finally:

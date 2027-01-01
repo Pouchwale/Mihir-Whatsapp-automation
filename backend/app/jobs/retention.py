@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, select
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ActivityLog, AuthSession, InboundQueue, MessageLog, OrderUpdate, OtpChallenge, SyncRun, utcnow
+from ..models import ActivityLog, AuthSession, InboundQueue, MessageLog, OrderUpdate, OtpChallenge, ShopMessage, SyncRun, utcnow
 
 log = structlog.get_logger(__name__)
 
@@ -28,7 +28,7 @@ WAITING_UPDATES = ("held", "queued")  # services/auto_updates.WAITING
 
 def keep_days() -> dict[str, int]:
     s = get_settings()
-    return {"messages": s.keep_chat_days, "queue": s.keep_queue_days, "activity": s.keep_activity_days,
+    return {"messages": s.keep_chat_days, "shop_messages": s.keep_chat_days, "queue": s.keep_queue_days, "activity": s.keep_activity_days,
             "sync_history": s.keep_sync_history_days, "order_updates": s.keep_order_updates_days, **FIXED_DAYS}
 
 
@@ -41,6 +41,8 @@ async def run() -> dict[str, int]:
         newest_per_kind = [i for i in (await db.execute(select(func.max(SyncRun.id)).group_by(SyncRun.kind))).scalars() if i]
         for name, stmt in (
             ("messages", lambda cut: delete(MessageLog).where(MessageLog.created_at < cut)),
+            ("shop_messages", lambda cut: delete(ShopMessage).where(ShopMessage.created_at < cut,
+                                                                    ShopMessage.state.not_in(("queued", "sending")))),
             ("queue", lambda cut: delete(InboundQueue).where(InboundQueue.status.in_(("done", "failed")),
                                                              InboundQueue.created_at < cut)),
             ("activity", lambda cut: delete(ActivityLog).where(ActivityLog.at < cut)),

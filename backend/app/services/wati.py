@@ -127,7 +127,13 @@ def _template_key(t: dict) -> str:
 
 
 class WatiError(Exception):
-    """Transient (retryable) WATI failure."""
+    """Transient (retryable) WATI failure. `not_sent`: WATI surely did not take the message."""
+
+    not_sent = False
+
+    def __init__(self, *args, not_sent: bool = False) -> None:
+        super().__init__(*args)
+        self.not_sent = not_sent
 
 
 class WatiRejected(Exception):
@@ -417,11 +423,12 @@ class WatiClient:
         except httpx.HTTPError as e:
             _timed(method, path, None, started)
             await _observe(None, str(e), path)
-            raise WatiError(str(e)) from e
+            raise WatiError(str(e), not_sent=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))) from e
         _timed(method, path, r.status_code, started)
         await _observe(r.status_code, r.text[:200], path)
         if r.status_code >= 500 or r.status_code == 429:
-            raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}")
+            raise WatiError(f"wati {r.status_code}: {r.text[:200]} -- {explain(r.status_code, r.text)}",
+                            not_sent=r.status_code == 429)
         if r.status_code >= 400:
             raise WatiRejected(f"wati {r.status_code}: {r.text[:300]} -- {explain(r.status_code, r.text)}")
         try:

@@ -34,6 +34,7 @@ INSECURE_DEFAULTS = {
 }
 MIN_ADMIN_KEY = 12
 MIN_WEBHOOK_TOKEN = 16
+MIN_SHOP_KEY = 32
 DEEP_CHECK_TIMEOUT = 25.0
 # "we did not look" (shallow run) has to be distinguishable from "WATI cannot tell us" (None).
 NOT_CHECKED = object()
@@ -68,6 +69,9 @@ def fatal_problems(s=None) -> list[str]:
     if s.wati_webhook_token == INSECURE_DEFAULTS["wati_webhook_token"] or len(s.wati_webhook_token) < MIN_WEBHOOK_TOKEN:
         problems.append(f"WATI_WEBHOOK_TOKEN is still the example value or shorter than {MIN_WEBHOOK_TOKEN} characters - "
                         "the webhook is a public URL, so anyone could post fake customer messages. Set a long random value.")
+    if s.shop_api_key and len(s.shop_api_key.strip()) < MIN_SHOP_KEY:
+        problems.append(f"SHOP_API_KEY is shorter than {MIN_SHOP_KEY} characters - whoever guesses it can send the shop's "
+                        "WhatsApp templates. Set a long random value, or leave it empty to close the shop connection.")
     if s.wati_token and not s.wati_base_url_ok:
         problems.append(s.wati_config_problem)
     if s.support_contact == INSECURE_DEFAULTS["support_contact"] or "XXXX" in s.support_contact:
