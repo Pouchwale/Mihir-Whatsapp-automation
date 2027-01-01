@@ -22,7 +22,7 @@ def get_engine():
     global _engine
     if _engine is None:
         s = get_settings()
-        kwargs: dict = {"pool_pre_ping": True}
+        kwargs: dict = {"pool_pre_ping": True, "hide_parameters": True}  # no customer data in error texts
         if s.database_url.startswith("sqlite"):
             kwargs = {"connect_args": {"timeout": 30}}
         else:

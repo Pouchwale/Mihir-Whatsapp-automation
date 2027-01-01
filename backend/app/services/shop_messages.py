@@ -9,8 +9,8 @@ A customer never gets the same message twice:
     After any unclear answer, or a restart in the middle, it is "failed" with `unsure` set.
 
 Delivery reports: WATI's answer to a send carries no message id that its later reports repeat. The
-"template sent" report does name the number and the template, so the first such report within
-MATCH_WINDOW of a send belongs to it, and gives the ids that the delivered, read and failed reports use.
+first report that names the number and the template within MATCH_WINDOW of a send belongs to it (normally
+"template sent"), and gives the ids that the later reports use.
 
 These go out while the bot is Offline too: that switch is about the bot's own replies, and the shop has
 its own. SHOP_AUDIENCE=test keeps them to the test numbers.
@@ -65,12 +65,12 @@ async def _template(name: str, language: str) -> dict:
     raise Refused(422, f"No approved template called {name} in WATI.")
 
 
-async def accept(*, id: str, phone: str, template: str, language: str, params: dict[str, str], expires_at) -> tuple[str, bool]:
-    """Keep one message for sending: (its state, whether it is new)."""
+async def accept(*, id: str, phone: str, template: str, language: str, params: dict[str, str], expires_at) -> tuple[ShopMessage | None, str]:
+    """Keep one message for sending: (the one already kept, or None for a new one; its state)."""
     async with session_scope() as db:
         known = await db.get(ShopMessage, id)
     if known is not None:
-        return known.state, False
+        return known, known.state
     prefix = get_settings().shop_template_prefix
     if not template.startswith(prefix):
         raise Refused(403, f"The shop may only send templates whose name starts with {prefix}")
@@ -91,8 +91,9 @@ async def accept(*, id: str, phone: str, template: str, language: str, params: d
                                params=json.dumps(params, ensure_ascii=False), expires_at=expires_at))
     except IntegrityError:  # the same message a moment earlier
         async with session_scope() as db:
-            return (await db.get(ShopMessage, id)).state, False
-    return "queued", True
+            known = await db.get(ShopMessage, id)
+            return known, known.state
+    return None, "queued"
 
 
 async def states(ids: list[str]) -> list[dict]:
@@ -138,7 +139,7 @@ async def _send(mid: str) -> bool:
         return False
     try:
         with bot_mode.shop_message():
-            await wati.send_template_message(msg.phone_e164, tpl["name"], wa_send.wati_params(tpl, params), SOURCE)
+            answer = await wati.send_template_message(msg.phone_e164, tpl["name"], wa_send.wati_params(tpl, params), SOURCE)
     except WatiRejected as e:
         await _finish(mid, "failed", str(e).split(" -- ")[0][:300])
         return False
@@ -151,6 +152,9 @@ async def _send(mid: str) -> bool:
     except Exception:  # noqa: BLE001 - whatever it was, WATI may have had the message already
         log.exception("shop_message_send_crashed", id=mid)
         await _finish(mid, "failed", UNSURE, unsure=True)
+        return False
+    if isinstance(answer, dict) and answer.get("validWhatsAppNumber") is False:
+        await _finish(mid, "failed", "This number is not on WhatsApp.")
         return False
     await _finish(mid, "sent")
     async with session_scope() as db:
@@ -184,25 +188,25 @@ async def apply_report(db, payload: dict) -> bool:
         return False
     m = ShopMessage
     ids = [c == v for c, v in ((m.wati_msg_id, wamid), (m.wati_local_id, local)) if v]
-    msg = (await db.execute(select(m).where(or_(*ids)).limit(1))).scalar_one_or_none()
+    # The row is locked until this report is written: "delivered" and "read" often come at the same moment.
+    msg = (await db.execute(select(m).where(or_(*ids)).limit(1).with_for_update())).scalar_one_or_none()
     if msg is None:
-        if to != "sent":
-            return False
         phone = normalize_phone(payload.get("waId")).phone
         msg = (await db.execute(
             select(m).where(m.phone_e164 == phone, m.template == str(payload.get("templateName") or ""),
                             m.wati_msg_id.is_(None), m.wati_local_id.is_(None), m.claimed_at >= utcnow() - MATCH_WINDOW,
                             or_(m.state.in_(("sending", "sent")), m.unsure.is_(True)))
-            .order_by(m.claimed_at).limit(1).with_for_update(skip_locked=True))).scalar_one_or_none()
+            .order_by(m.unsure, m.claimed_at).limit(1).with_for_update())).scalar_one_or_none()
         if msg is None:
             return False
         msg.wati_msg_id, msg.wati_local_id = wamid or None, local or None
-    now_at = -1 if msg.unsure else ORDER.get(msg.state)  # None: failed or skipped for a known reason, the end
-    if now_at is None or (now_at >= ORDER["delivered"] if to == "failed" else now_at >= ORDER[to]):
-        return True
-    msg.state, msg.unsure, msg.updated_at = to, False, utcnow()
-    msg.error = None
+        await db.flush()
+    error = None
     if to == "failed":
-        code = str(payload.get("failedCode") or "").strip()
-        msg.error = (str(payload.get("failedDetail") or "WhatsApp could not deliver it.")[:280] + (f" ({code})" if code else ""))
+        code = str(payload.get("failedCode") or "").strip()[:20]
+        error = str(payload.get("failedDetail") or "WhatsApp could not deliver it.")[:280] + (f" ({code})" if code else "")
+    # The database itself checks the step is a forward one. A message that failed for a known reason stays failed.
+    limit = ORDER["delivered" if to == "failed" else to]
+    await db.execute(update(m).where(m.id == msg.id, or_(m.unsure.is_(True), m.state.in_([s for s, at in ORDER.items() if at < limit])))
+                     .values(state=to, unsure=False, error=error, updated_at=utcnow()).execution_options(synchronize_session=False))
     return True

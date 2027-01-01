@@ -19,7 +19,7 @@ from ..jobs import customer_sync, order_refresh, queue_worker, scheduler, sessio
 from ..models import Customer, InboundQueue, MessageLog, NameMismatchLog, NewCustomer, OrderCache, Session, SyncRun, WebhookLog, utcnow, WorkflowRun
 import structlog
 
-from ..services import activity, alerts, handover, intent, menus, preflight, recovery, settings_store, team
+from ..services import activity, alerts, handover, intent, menus, preflight, recovery, settings_store, shop_messages, team
 from ..services.state_machine import reset
 from ..services.verify import new_customer_name
 from ..services.wati import wati
@@ -153,7 +153,9 @@ async def register_wati_webhook(request: Request, body: WebhookIn):
     if bad:
         return {"ok": False, "detail": bad, "url": url}
     try:
-        result = await wati.register_webhook(url, number)
+        # the shop's delivery reports come over the same webhook
+        reports = tuple(shop_messages.REPORTS) if s.shop_api_key else ()
+        result = await wati.register_webhook(url, number, ("message", *reports))
     except Exception as e:  # noqa: BLE001 - report it, never 500 the dashboard
         return {"ok": False, "detail": str(e), "url": url}
     return {"ok": True, "url": url, "detail": f"WATI will now post incoming messages to {url}", "result": result}

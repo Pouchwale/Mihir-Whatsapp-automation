@@ -72,11 +72,13 @@ async def hand_in(request: Request):
     body: MessageIn = await _read(request, MessageIn)
     until: datetime = body.expires_at.astimezone(timezone.utc).replace(tzinfo=None)
     try:
-        state, new = await shop_messages.accept(id=str(body.id), phone=body.phone, template=body.template,
+        known, state = await shop_messages.accept(id=str(body.id), phone=body.phone, template=body.template,
                                                 language=body.language, params=body.params, expires_at=until)
     except shop_messages.Refused as e:
         raise HTTPException(e.status, e.detail) from e
-    return JSONResponse({"id": str(body.id), "state": state}, status_code=202 if new else 200)
+    if known is not None:
+        return {"id": str(body.id), "state": state, "error": known.error}
+    return JSONResponse({"id": str(body.id), "state": state}, status_code=202)
 
 
 @router.post("/messages/status")

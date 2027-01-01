@@ -122,7 +122,7 @@ async def test_a_good_message_is_kept_once():
         first = await c.post(URL, json=b, headers=H)
         again = await c.post(URL, json=b, headers=H)
     assert (first.status_code, first.json()) == (202, {"id": b["id"], "state": "queued"})
-    assert (again.status_code, again.json()) == (200, {"id": b["id"], "state": "queued"})
+    assert (again.status_code, again.json()) == (200, {"id": b["id"], "state": "queued", "error": None})
     m = await row(b["id"])
     assert m.phone_e164 == PHONE and json.loads(m.params) == b["params"]
     assert await count(ShopMessage) == 1
@@ -415,3 +415,76 @@ async def test_trouble_while_saving_a_report_still_answers_200(monkeypatch):
         raise RuntimeError("database away")
     monkeypatch.setattr(shop_messages, "apply_report", broken)
     await tell(DELIVERED)
+
+
+# ---------------- found in review ----------------
+async def test_the_same_message_again_also_says_why_it_failed():
+    b = body()
+    async with client() as c:
+        await c.post(URL, json=b, headers=H)
+        await change(b["id"], state="failed", unsure=True, error=shop_messages.UNSURE)
+        again = await c.post(URL, json=b, headers=H)
+    assert (again.status_code, again.json()) == (200, {"id": b["id"], "state": "failed", "error": shop_messages.UNSURE})
+
+
+async def test_reports_at_the_same_moment_never_go_backwards():
+    for i in range(12):
+        mid = await sent_message()
+        ids = {"whatsappMessageId": f"wamid.r{i}", "localMessageId": f"r{i}"}
+        await tell(sent_report(**ids))
+        async with client() as c:
+            await asyncio.gather(*(c.post(HOOK, json={**p, **ids}) for p in (READ, DELIVERED, DELIVERED, READ, DELIVERED)))
+        assert (await row(mid)).state == "read", i
+
+
+async def test_a_sent_report_during_the_answer_is_not_lost():
+    for i in range(12):
+        mid = await hand_in()
+        await change(mid, state="sending", claimed_at=utcnow())
+        ids = {"whatsappMessageId": f"wamid.f{i}", "localMessageId": f"f{i}"}
+        async with client() as c:
+            await asyncio.gather(shop_messages._finish(mid, "sent"), c.post(HOOK, json=sent_report(**ids)))
+        assert (await row(mid)).wati_msg_id == f"wamid.f{i}", i
+
+
+@pytest.mark.parametrize("first, state", [(FAILED, "failed"), (DELIVERED, "delivered")])
+async def test_a_report_without_a_sent_report_before_it_still_counts(first, state):
+    mid = await sent_message()
+    await tell({**first, "waId": PHONE, "templateName": "mini_order_confirmed"})
+    assert (await row(mid)).state == state
+
+
+async def test_a_report_belongs_to_the_message_that_surely_went_out():
+    unsure, second = await hand_in(), await sent_message()
+    await change(unsure, state="failed", unsure=True, error=shop_messages.UNSURE, claimed_at=utcnow() - timedelta(minutes=2))
+    await tell(sent_report(), DELIVERED)
+    assert ((await row(unsure)).state, (await row(second)).state) == ("failed", "delivered")
+
+
+@respx.mock
+async def test_a_number_without_whatsapp_is_failed():
+    respx.post(SEND).mock(return_value=Response(200, json={"result": True, "validWhatsAppNumber": False}))
+    mid = await hand_in()
+    await shop_messages.run()
+    assert ((await row(mid)).state, (await row(mid)).error) == ("failed", "This number is not on WhatsApp.")
+
+
+async def test_a_report_that_cannot_be_written_still_answers_200(monkeypatch):
+    await sent_message()
+
+    async def late(db, _payload):
+        m = (await db.execute(select(ShopMessage))).scalars().first()
+        m.updated_at = "not a time"  # refused only when it is written
+        return True
+    monkeypatch.setattr(shop_messages, "apply_report", late)
+    await tell(DELIVERED)
+
+
+@respx.mock
+async def test_registering_the_webhook_keeps_the_report_events():
+    hooks = respx.route(path__regex=r".*/webhookEndpoints").mock(return_value=Response(200, json={"result": []}))
+    config.apply_overrides({**config.overrides(), "wati_webhook_token": "a-long-enough-hook-token", "public_base_url": "https://bot.example.com"})
+    async with client() as c:
+        await c.post("/admin/api/wati/register-webhook", json={"phone_number": "919999999999"}, headers={"X-Admin-Key": "test-admin"})
+    sent = json.loads(hooks.calls.last.request.content)
+    assert set(shop_messages.REPORTS) | {"message"} == set(sent[0]["eventTypes"])

@@ -208,10 +208,11 @@ async def wati_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     if str(payload.get("eventType") or "").strip() in shop_messages.REPORT_EVENTS:
         try:
             await shop_messages.apply_report(db, payload)
+            await db.commit()
         except Exception as e:  # noqa: BLE001 - a lost report must not cost us the webhook
             await db.rollback()
-            log.error("shop_report_failed", error=f"{type(e).__name__}: {e}")
-        return {"ok": True, "status": "ignored", "reason": "a report about a message we sent"}
+            log.error("shop_report_failed", error=type(e).__name__)  # the full text can hold a phone number
+        return {"ok": True, "status": "ignored", "reason": "not a customer message"}
 
     try:
         result = await enqueue(db, payload)
