@@ -5,8 +5,9 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from .. import shop
 from ..config import get_settings
-from ..services import auto_updates, db_backup, order_digest, recovery, shop_messages, templates, wati_credits, wati_status
+from ..services import auto_updates, db_backup, order_digest, recovery, templates, wati_credits, wati_status
 
 
 IST_TZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=5, minutes=30), "IST")
@@ -45,9 +46,7 @@ def start() -> None:
     # Wait steps in live workflows: WATI caps a pause at 10 minutes, so a few seconds late is fine.
     scheduler.add_job(workflow_timer.run, IntervalTrigger(seconds=5), id="workflow_timer", replace_existing=True,
                       max_instances=1, coalesce=True)
-    # Order updates of the Pouchwale Mini shop.
-    scheduler.add_job(shop_messages.run, IntervalTrigger(seconds=5), id="shop_messages", replace_existing=True,
-                      max_instances=1, coalesce=True)
+    shop.schedule(scheduler)
     # Live WATI status: the check is skipped whenever real traffic proved the link recently.
     scheduler.add_job(wati_status.probe, IntervalTrigger(seconds=max(15, s.wati_probe_seconds)), id="wati_probe",
                       replace_existing=True, max_instances=1, coalesce=True)

@@ -120,7 +120,7 @@ def offline_notice():
 
 @contextmanager
 def shop_message():
-    """An order update of the Pouchwale Mini shop, which has its own on/off switch (shop_messages.py)."""
+    """An order update of the Pouchwale Mini shop, which has its own on/off switch (app/shop)."""
     tok = _exempt.set("shop")
     try:
         yield

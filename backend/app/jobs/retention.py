@@ -18,7 +18,8 @@ from sqlalchemy import delete, func, select
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ActivityLog, AuthSession, InboundQueue, MessageLog, OrderUpdate, OtpChallenge, ShopMessage, SyncRun, utcnow
+from ..models import ActivityLog, AuthSession, InboundQueue, MessageLog, OrderUpdate, OtpChallenge, SyncRun, utcnow
+from ..shop.models import ShopMessage
 
 log = structlog.get_logger(__name__)
 

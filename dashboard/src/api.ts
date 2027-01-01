@@ -91,7 +91,7 @@ async function at<T>(base: string, path: string, init: RequestInit = {}): Promis
   return (await r.json()) as T;
 }
 
-async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return at<T>("/admin/api", path, init);
 }
 

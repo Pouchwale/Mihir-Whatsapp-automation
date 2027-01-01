@@ -16,9 +16,10 @@ from ..config import get_settings
 from ..db import get_db, session_scope
 from ..jobs import queue_worker
 from ..models import InboundQueue, MessageLog, WebhookLog, utcnow
-from ..services import alerts, rate_limit, shop_messages
+from ..services import alerts, rate_limit
 from ..services.processor import extract_message
 from .. import security
+from ..shop import messages as shop_messages
 
 log = structlog.get_logger(__name__)
 router = APIRouter()
@@ -205,13 +206,7 @@ async def wati_webhook(request: Request, db: AsyncSession = Depends(get_db)):
 
     # What became of a message WE sent. Not written to webhook_log: every message brings several, and that
     # log keeps only the newest KEEP_WEBHOOK_LOGS calls.
-    if str(payload.get("eventType") or "").strip() in shop_messages.REPORT_EVENTS:
-        try:
-            await shop_messages.apply_report(db, payload)
-            await db.commit()
-        except Exception as e:  # noqa: BLE001 - a lost report must not cost us the webhook
-            await db.rollback()
-            log.error("shop_report_failed", error=type(e).__name__)  # the full text can hold a phone number
+    if await shop_messages.take_report(db, payload):
         return {"ok": True, "status": "ignored", "reason": "not a customer message"}
 
     try:

@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     # After an Assign step the bot is quiet for that customer. WATI does not say when an agent solves a
     # chat, so it takes the chat back after this many hours without a customer message. 0 = only by hand.
     agent_handover_hours: int = 24
-    # The Pouchwale Mini shop hands its order updates over with this key (routers/shop.py). Empty = closed.
+    # The Pouchwale Mini shop hands its order updates over with this key (app/shop). Empty = closed.
     # These three are set on the server only, never from the dashboard.
     shop_api_key: str = ""
     shop_audience: Literal["test", "everyone"] = "test"  # test = the test numbers only

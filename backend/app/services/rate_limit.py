@@ -91,25 +91,7 @@ def allow_webhook(client_ip: str, limit: int | None = None, window_s: int = 10) 
     return len(q) < limit
 
 
-_shop_guesses: dict[str, deque[float]] = defaultdict(deque)
-
-
-def allow_shop_guess(client_ip: str, limit: int, window_s: int = 10) -> bool:
-    """One more wrong shop key from this address (routers/shop.py). The right key is never counted."""
-    now = time.monotonic()
-    q = _shop_guesses[client_ip]
-    while q and q[0] < now - window_s:
-        q.popleft()
-    if len(q) < limit:
-        q.append(now)
-        return True
-    if len(_shop_guesses) > _MAX_KEYS:
-        _shop_guesses.clear()
-    return False
-
-
 def reset_webhook_limit() -> None:
     """Tests only."""
     _bad_auth.clear()
     _trusted.clear()
-    _shop_guesses.clear()

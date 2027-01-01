@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,9 +20,11 @@ from app import config
 from app.db import session_scope
 from app.jobs import retention
 from app.main import app
-from app.models import InboundQueue, MessageLog, PaidSend, ShopMessage, WebhookLog, utcnow
-from app.services import bot_mode, preflight, shop_messages, wa_send
+from app.models import InboundQueue, MessageLog, PaidSend, WebhookLog, utcnow
+from app.services import bot_mode, preflight, wa_send
 from app.services.wati import wati
+from app.shop import messages as shop_messages
+from app.shop.models import ShopMessage
 
 KEY = "shop-key-for-tests-only-0123456789abcdef"
 H = {"Authorization": f"Bearer {KEY}"}
@@ -488,3 +492,37 @@ async def test_registering_the_webhook_keeps_the_report_events():
         await c.post("/admin/api/wati/register-webhook", json={"phone_number": "919999999999"}, headers={"X-Admin-Key": "test-admin"})
     sent = json.loads(hooks.calls.last.request.content)
     assert set(shop_messages.REPORTS) | {"message"} == set(sent[0]["eventTypes"])
+
+
+# ---------------- a module of its own ----------------
+def test_the_bot_knows_the_shop_only_through_its_few_hooks():
+    root = Path(config.__file__).parent
+    users = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if p.parent.name != "shop"
+             and re.search(r"^\s*(from|import) .*\bshop\b", p.read_text("utf-8"), re.M)}
+    assert users == {"db.py", "main.py", "jobs/retention.py", "jobs/scheduler.py", "routers/admin.py", "routers/webhook.py", "services/preflight.py"}
+
+
+async def test_its_page_is_for_admins_only_and_the_shops_key_does_not_open_it():
+    async with client() as c:
+        for path in ("/admin/api/shop", "/admin/api/shop/messages"):
+            assert (await c.get(path)).status_code == 401
+            assert (await c.get(path, headers=H)).status_code == 401
+
+
+async def test_its_page_shows_the_connection_templates_and_messages():
+    sent, waiting = await sent_message(), await hand_in(phone="918888888888")
+    async with client() as c:
+        async def get(path):
+            r = await c.get("/admin/api/shop" + path, headers={"X-Admin-Key": "test-admin"})
+            assert r.status_code == 200, r.text
+            return r.json()
+        top = await get("")
+        assert (top["connected"], top["audience"], top["wati"], top["week"]) == (True, "everyone", True, {"sent": 1, "queued": 1})
+        assert top["templates"] and all(t["name"].startswith("mini_") for t in top["templates"])
+        assert KEY not in json.dumps(top)
+        assert {m["id"] for m in (await get("/messages"))["items"]} == {sent, waiting}
+        assert [m["id"] for m in (await get("/messages?state=queued"))["items"]] == [waiting]
+        assert [m["id"] for m in (await get("/messages?phone=%2B91 88888 88888"))["items"]] == [waiting]
+        two = await get("/messages?page=2&page_size=1")
+        assert (two["total"], len(two["items"])) == (2, 1)
+        assert (await c.get("/admin/api/shop/messages?state=nonsense", headers={"X-Admin-Key": "test-admin"})).status_code == 422

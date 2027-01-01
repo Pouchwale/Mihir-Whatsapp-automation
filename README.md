@@ -168,7 +168,7 @@ answers `200` to everything it can absorb, reserving rejection for callers that 
 WATI. Delivery health is shown on the Go live page.
 
 **The Pouchwale Mini shop.** The shop sends its order updates through this service
-(`app/services/shop_messages.py`). Set `SHOP_API_KEY` here and the same key in the shop's Admin. Messages
+(the module `app/shop`, and its page Pouchwale Mini in the dashboard). Set `SHOP_API_KEY` here and the same key in the shop's Admin. Messages
 reach only the test numbers until `SHOP_AUDIENCE=everyone`. They go out while the bot is Offline too: the
 shop has its own switch. For *delivered*, *read* and *failed* in the shop, tick these events for the same
 webhook in WATI: `templateMessageSent_v2`, `sentMessageDELIVERED_v2`, `sentMessageREAD_v2`,

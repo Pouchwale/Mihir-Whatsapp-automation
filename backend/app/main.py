@@ -15,10 +15,10 @@ from .db import dispose_db, init_db
 from .jobs import customer_sync, order_refresh, queue_worker, scheduler
 from .logging_setup import setup_logging
 from .middleware import AuditTrail, SecurityHeaders
+from . import shop
 from .routers import (admin, auth as auth_router, connections, health, insights, system,
                       templates as templates_router, test_data, wa_templates, webhook, workflows)
 from .routers import auto_updates as auto_updates_router
-from .routers import shop as shop_router
 from .routers import status_names as status_names_router
 from .routers import wati_credits as wati_credits_router
 from .services import activity, alerts, bot_mode, mailer, preflight, settings_store, templates
@@ -132,7 +132,7 @@ if _startup.is_dev:
 app.add_middleware(AuditTrail)
 app.add_middleware(SecurityHeaders)
 app.include_router(webhook.router)
-app.include_router(shop_router.router)
+shop.install(app)
 app.include_router(auth_router.router)
 app.include_router(auth_router.users)
 app.include_router(system.router)

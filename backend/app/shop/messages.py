@@ -1,4 +1,4 @@
-"""WhatsApp messages the Pouchwale Mini shop hands over (routers/shop.py), sent here through WATI.
+"""WhatsApp messages the Pouchwale Mini shop hands over (api.py), sent here through WATI.
 
 The shop saves an order update, hands it over with its own id, and asks for the result later.
 
@@ -26,10 +26,11 @@ from sqlalchemy.exc import IntegrityError
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import MessageLog, ShopMessage, utcnow
+from ..models import MessageLog, utcnow
+from ..services import bot_mode, wa_send
+from ..services.wati import WatiError, WatiRejected, wati
 from ..utils.phone import normalize_phone
-from . import bot_mode, wa_send
-from .wati import WatiError, WatiRejected, wati
+from .models import ShopMessage
 
 log = structlog.get_logger(__name__)
 
@@ -180,6 +181,20 @@ async def _again(msg: ShopMessage, why: str) -> None:
 
 
 # ---------------- WATI's delivery reports ----------------
+async def take_report(db, payload: dict) -> bool:
+    """Called for everything WATI posts to the webhook. True: a report about a message WE sent (the shop's or the
+    bot's own), so there is nothing in it for the bot."""
+    if str(payload.get("eventType") or "").strip() not in REPORT_EVENTS:
+        return False
+    try:
+        await apply_report(db, payload)
+        await db.commit()
+    except Exception as e:  # noqa: BLE001 - a lost report must not cost us the webhook
+        await db.rollback()
+        log.error("shop_report_failed", error=type(e).__name__)  # the full text can hold a phone number
+    return True
+
+
 async def apply_report(db, payload: dict) -> bool:
     """Was this report about a shop message? If so its state moves forward, never back."""
     to = REPORTS.get(str(payload.get("eventType") or ""))

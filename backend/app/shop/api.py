@@ -1,4 +1,4 @@
-"""The Pouchwale Mini shop hands its order updates over here (services/shop_messages.py).
+"""The Pouchwale Mini shop hands its order updates over here (messages.py).
 
   POST /api/shop/messages          one message to send; the same id again changes nothing
   POST /api/shop/messages/status   what became of up to 100 messages
@@ -9,6 +9,8 @@ dashboard opens these addresses."""
 from __future__ import annotations
 
 import hmac
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
@@ -19,10 +21,26 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, Validat
 
 from .. import security
 from ..config import get_settings
-from ..services import rate_limit, shop_messages
+from . import messages
 
 MAX_BODY = 16 * 1024
-MAX_WRONG_KEYS = 20  # from one address, in 10 seconds
+MAX_WRONG_KEYS = 20  # from one address, in GUESS_SECONDS
+GUESS_SECONDS = 10
+MAX_ADDRESSES = 10_000
+_guesses: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _may_guess(client_ip: str) -> bool:
+    """One more wrong key from this address. The right key is never counted."""
+    now, q = time.monotonic(), _guesses[client_ip]
+    while q and q[0] < now - GUESS_SECONDS:
+        q.popleft()
+    if len(q) < MAX_WRONG_KEYS:
+        q.append(now)
+        return True
+    if len(_guesses) > MAX_ADDRESSES:
+        _guesses.clear()
+    return False
 
 
 async def require_shop(request: Request) -> None:
@@ -31,7 +49,7 @@ async def require_shop(request: Request) -> None:
         raise HTTPException(503, "The shop connection is not set up on this server.")
     kind, _, got = (request.headers.get("authorization") or "").partition(" ")
     if kind.lower() != "bearer" or not hmac.compare_digest(got.strip().encode(), want.encode()):
-        if not rate_limit.allow_shop_guess(security.client_ip(request), MAX_WRONG_KEYS):
+        if not _may_guess(security.client_ip(request)):
             raise HTTPException(429, "Too many wrong keys.")
         raise HTTPException(401, "That key is not right.")
 
@@ -72,9 +90,9 @@ async def hand_in(request: Request):
     body: MessageIn = await _read(request, MessageIn)
     until: datetime = body.expires_at.astimezone(timezone.utc).replace(tzinfo=None)
     try:
-        known, state = await shop_messages.accept(id=str(body.id), phone=body.phone, template=body.template,
+        known, state = await messages.accept(id=str(body.id), phone=body.phone, template=body.template,
                                                 language=body.language, params=body.params, expires_at=until)
-    except shop_messages.Refused as e:
+    except messages.Refused as e:
         raise HTTPException(e.status, e.detail) from e
     if known is not None:
         return {"id": str(body.id), "state": state, "error": known.error}
@@ -84,7 +102,7 @@ async def hand_in(request: Request):
 @router.post("/messages/status")
 async def status(request: Request):
     body: StatusIn = await _read(request, StatusIn)
-    return {"messages": await shop_messages.states([str(i) for i in body.ids])}
+    return {"messages": await messages.states([str(i) for i in body.ids])}
 
 
 @router.get("/ping")

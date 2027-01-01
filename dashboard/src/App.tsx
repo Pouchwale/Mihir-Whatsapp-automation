@@ -3,7 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom"
 import {
   Activity, BellRing, Beaker, Bot, Database, FileText, FlaskConical, GitCompareArrows, History, KeyRound,
   LayoutDashboard, LogOut, Menu, MessageSquareText, MessagesSquare, PanelLeftClose, PanelLeftOpen, Power, Rocket,
-  Settings as SettingsIcon, ShieldCheck, Table2, Tags, UserCog, UserPlus, Users, Workflow, type LucideIcon,
+  Settings as SettingsIcon, ShieldCheck, ShoppingBag, Table2, Tags, UserCog, UserPlus, Users, Workflow, type LucideIcon,
 } from "lucide-react";
 import { api, auth, clearKey, getKey, onSignedOut, system, type BotState, type UserInfo, type WatiLive } from "./api";
 import { ChangePassword, SignIn, StepUpHost } from "./auth";
@@ -30,6 +30,7 @@ import AutoUpdates from "./pages/AutoUpdates";
 import StatusNames from "./pages/StatusNames";
 import WatiCredits from "./pages/WatiCredits";
 import Workflows from "./pages/Workflows";
+import ShopPage from "./shop/ShopPage";
 
 // The editor pulls in the canvas library. Lazy, so it never lands in the main bundle and every other
 // page loads exactly as fast as before.
@@ -60,6 +61,7 @@ const NAV: NavGroup[] = [
       { to: "/sessions", label: "Live sessions", icon: Users },
     ],
   },
+  { label: "Pouchwale Mini", items: [{ to: "/shop", label: "Shop messages", icon: ShoppingBag }] },
   {
     label: "Data",
     items: [
@@ -305,6 +307,7 @@ export default function App() {
       <Route path="/wati-credits" element={<WatiCredits />} />
       <Route path="/messages" element={<Messages />} />
       <Route path="/sessions" element={<Sessions />} />
+      <Route path="/shop" element={<ShopPage />} />
       <Route path="/imports" element={<Imports />} />
       <Route path="/data" element={<Data />} />
       <Route path="/test-data" element={<TestData />} />

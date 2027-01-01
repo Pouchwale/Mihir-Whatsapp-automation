@@ -79,6 +79,7 @@ def day_of(column):
 
 async def init_db() -> None:
     from . import models  # noqa: F401  (register tables)
+    from .shop import models as shop_models  # noqa: F401
 
     engine = get_engine()
     async with engine.begin() as conn:
